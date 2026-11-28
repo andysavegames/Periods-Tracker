@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">Period Timer</string>
+    <string name="watermark_credit">Made by Badrinath Choudhary</string>
+    <string name="widget_small_label">Period Timer (Compact)</string>
+    <string name="widget_medium_label">Period Timer (Detailed)</string>
+    <string name="widget_small_description">Live class countdown &amp; current period for home or lock screen.</string>
+    <string name="widget_medium_description">Live period countdown, class chip, up next, and quick actions for home or lock screen.</string>
+    <string name="desk_mode_label">Period Timer Desk View</string>
+
+    <!-- Tabs -->
+    <string name="tab_now">Now</string>
+    <string name="tab_day">Day</string>
+    <string name="tab_week">Week</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Notification Channels -->
+    <string name="channel_alerts_sound_name">Period alerts</string>
+    <string name="channel_alerts_sound_desc">Alerts at the start of every slot and before periods end (with sound).</string>
+    <string name="channel_alerts_vibrate_name">Period alerts (Vibrate only)</string>
+    <string name="channel_alerts_vibrate_desc">Vibration-only alerts at slot starts and before periods end.</string>
+    <string name="channel_ongoing_name">Live period status</string>
+    <string name="channel_ongoing_desc">Ongoing lock-screen countdown showing the active period and quick actions.</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_prev_day">Previous day</string>
+    <string name="cd_next_day">Next day</string>
+    <string name="cd_exit_widget_view">Exit full-screen widget view</string>
+    <string name="cd_edit_period">Edit period</string>
+    <string name="cd_delete_item">Remove item</string>
+    <string name="cd_bell_icon">School bell icon</string>
+    <string name="cd_lock_screen">Lock screen status</string>
+</resources>

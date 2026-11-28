@@ -1,0 +1,173 @@
+package com.example.alerts
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import com.example.domain.ScheduleEngine
+import com.example.model.AppData
+import com.example.widget.PeriodWidgetUpdater
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.util.concurrent.TimeUnit
+
+object AlertScheduler {
+
+    private const val PREFS_NAME = "period_timer_alarm_registry"
+    private const val KEY_ALARM_IDS = "scheduled_alarm_ids"
+    private const val BOUNDARY_REQUEST_CODE = 990_001
+    private const val DAILY_WORK_NAME = "period_timer_daily_reschedule"
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
+    fun syncAllSystemSurfaces(context: Context, data: AppData, now: LocalDateTime = LocalDateTime.now()) {
+        NotificationHelper.ensureChannels(context)
+        rescheduleAlerts(context, data, now)
+        NotificationHelper.updateOngoingNotification(context, data, now)
+        PeriodWidgetUpdater.updateAllWidgets(context, data, now)
+        ensureDailySafetyNetWorker(context)
+    }
+
+    fun rescheduleAlerts(
+        context: Context,
+        data: AppData,
+        now: LocalDateTime = LocalDateTime.now()
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        cancelAllScheduledAlarms(context, alarmManager)
+
+        val useExact = canScheduleExactAlarms(context)
+        val events = ScheduleEngine.computeScheduledAlerts(
+            data = data,
+            startDate = LocalDate.now(),
+            days = 7,
+            now = now
+        )
+
+        val registeredIds = mutableSetOf<String>()
+        for (event in events) {
+            val intent = Intent(context, PeriodAlertReceiver::class.java).apply {
+                action = DeepLinkActions.BROADCAST_PERIOD_ALARM
+                putExtra(DeepLinkActions.EXTRA_ALARM_ID, event.id)
+                putExtra(DeepLinkActions.EXTRA_ALARM_TITLE, event.title)
+                putExtra(DeepLinkActions.EXTRA_ALARM_BODY, event.body)
+                putExtra(DeepLinkActions.EXTRA_ALARM_DATE_ISO, event.dateIso)
+                event.periodIndex?.let { putExtra(DeepLinkActions.EXTRA_ALARM_PERIOD_INDEX, it) }
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                event.id,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            scheduleSingleAlarm(alarmManager, event.triggerAtMillis, pi, useExact)
+            registeredIds.add(event.id.toString())
+        }
+
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_ALARM_IDS, registeredIds)
+            .apply()
+
+        // Also schedule exact refresh for the next slot boundary so widgets & ongoing status transition cleanly
+        val live = ScheduleEngine.evaluateLiveState(data, now)
+        val boundaryMs = live.nextRefreshEpochMillis
+        if (boundaryMs > System.currentTimeMillis() + 1_000L) {
+            val refreshIntent = Intent(context, PeriodAlertReceiver::class.java).apply {
+                action = DeepLinkActions.BROADCAST_BOUNDARY_REFRESH
+            }
+            val refreshPi = PendingIntent.getBroadcast(
+                context,
+                BOUNDARY_REQUEST_CODE,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            scheduleSingleAlarm(alarmManager, boundaryMs, refreshPi, useExact)
+        }
+    }
+
+    private fun scheduleSingleAlarm(
+        alarmManager: AlarmManager,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent,
+        useExact: Boolean
+    ) {
+        try {
+            if (useExact) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pendingIntent
+            )
+        }
+    }
+
+    private fun cancelAllScheduledAlarms(context: Context, alarmManager: AlarmManager) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getStringSet(KEY_ALARM_IDS, emptySet()).orEmpty()
+        for (idStr in existing) {
+            val id = idStr.toIntOrNull() ?: continue
+            val intent = Intent(context, PeriodAlertReceiver::class.java).apply {
+                action = DeepLinkActions.BROADCAST_PERIOD_ALARM
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                id,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                alarmManager.cancel(pi)
+                pi.cancel()
+            }
+        }
+
+        val boundaryIntent = Intent(context, PeriodAlertReceiver::class.java).apply {
+            action = DeepLinkActions.BROADCAST_BOUNDARY_REFRESH
+        }
+        val boundaryPi = PendingIntent.getBroadcast(
+            context,
+            BOUNDARY_REQUEST_CODE,
+            boundaryIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (boundaryPi != null) {
+            alarmManager.cancel(boundaryPi)
+            boundaryPi.cancel()
+        }
+    }
+
+    fun ensureDailySafetyNetWorker(context: Context) {
+        val request = PeriodicWorkRequestBuilder<DailyRescheduleWorker>(1, TimeUnit.DAYS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            DAILY_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+}

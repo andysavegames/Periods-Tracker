@@ -1,0 +1,788 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.StickyNote2
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.domain.HeroStyle
+import com.example.domain.LiveSchedulePhase
+import com.example.domain.LiveScheduleState
+import com.example.domain.ScheduleEngine
+import com.example.domain.UpNextInfo
+import com.example.model.AppData
+import com.example.ui.theme.BusYellow
+import com.example.ui.theme.BusYellowDarkInk
+import com.example.ui.theme.CountdownHeroStyle
+import com.example.ui.theme.MintCountdown
+import com.example.ui.theme.NavyHeroBottom
+import com.example.ui.theme.NavyHeroTop
+import com.example.ui.theme.TealRelaxedBottom
+import com.example.ui.theme.TealRelaxedTop
+
+@Composable
+fun NowScreen(
+    appData: AppData,
+    liveState: LiveScheduleState,
+    needsNotificationPermission: Boolean,
+    needsExactAlarmPermission: Boolean,
+    showBackupNudge: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
+    onOpenNotesAndTopic: () -> Unit,
+    onOpenWidgetView: () -> Unit,
+    onToggleMuteToday: () -> Unit,
+    onCopyBackupFromNudge: () -> Unit,
+    onDismissBackupNudge: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scrollState = rememberScrollState()
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Permission helper cards if needed
+            if (needsNotificationPermission && appData.notif) {
+                PermissionCard(
+                    title = "Enable bell notifications",
+                    body = "Allow notifications so Period Timer alerts you at every bell and displays the live countdown on your lock screen.",
+                    buttonLabel = "Allow",
+                    testTag = "grant_notification_permission_button",
+                    onClick = onRequestNotificationPermission
+                )
+            } else if (needsExactAlarmPermission && appData.notif) {
+                PermissionCard(
+                    title = "Allow exact bell alarms",
+                    body = "Grant Alarms & reminders access so bells ring on the exact minute even when the phone is locked or idle.",
+                    buttonLabel = "Settings",
+                    testTag = "grant_exact_alarm_button",
+                    onClick = onOpenExactAlarmSettings
+                )
+            }
+
+            // Backup prompt banner after major schedule changes
+            AnimatedVisibility(visible = showBackupNudge) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Backup,
+                            contentDescription = "Backup reminder",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Schedule updated — save a quick backup?",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onCopyBackupFromNudge,
+                            modifier = Modifier.testTag("nudge_backup_button")
+                        ) {
+                            Text("Backup")
+                        }
+                        TextButton(
+                            onClick = onDismissBackupNudge,
+                            modifier = Modifier.testTag("nudge_dismiss_button")
+                        ) {
+                            Text("Later")
+                        }
+                    }
+                }
+            }
+
+            // Muted today status chip if active
+            if (liveState.isMutedToday) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsOff,
+                            contentDescription = "Alerts muted today",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Bell alerts are muted for today",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onToggleMuteToday,
+                            modifier = Modifier.testTag("unmute_today_banner_button")
+                        ) {
+                            Text("Unmute")
+                        }
+                    }
+                }
+            }
+
+            // Main Hero Card
+            HeroLiveCard(
+                appData = appData,
+                liveState = liveState,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Up Next Card
+            liveState.upNext?.let { upNext ->
+                UpNextCard(
+                    upNext = upNext,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Action Buttons row (Notes & Topic only during a class period + Widget view)
+            val isActiveClass = (liveState.phase as? LiveSchedulePhase.InSlot)?.isActiveClass == true
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isActiveClass) {
+                    Button(
+                        onClick = onOpenNotesAndTopic,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BusYellow,
+                            contentColor = BusYellowDarkInk
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("notes_and_topic_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.EditNote,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Notes and topic for this class",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenWidgetView,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("widget_view_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Widget view",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onToggleMuteToday,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("mute_today_quick_button")
+                    ) {
+                        Icon(
+                            imageVector = if (liveState.isMutedToday) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                            contentDescription = if (liveState.isMutedToday) "Unmute today's alerts" else "Mute today's alerts",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (liveState.isMutedToday) "Unmute" else "Mute today",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+
+            // Extra space at bottom so watermark never crowds content
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun HeroLiveCard(
+    appData: AppData,
+    liveState: LiveScheduleState,
+    modifier: Modifier = Modifier
+) {
+    val isNavy = liveState.heroStyle == HeroStyle.NAVY_CLASS
+    val gradientColors = if (isNavy) {
+        listOf(NavyHeroTop, NavyHeroBottom)
+    } else {
+        listOf(TealRelaxedTop, TealRelaxedBottom)
+    }
+    val accentColor = if (isNavy) BusYellow else MintCountdown
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        color = Color.Transparent,
+        modifier = modifier.testTag("now_hero_card")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.linearGradient(gradientColors))
+                .padding(22.dp)
+        ) {
+            when (val phase = liveState.phase) {
+                is LiveSchedulePhase.NoSchool -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HeroStatusPill(
+                            text = phase.reason ?: "Holiday",
+                            accentColor = MintCountdown
+                        )
+                        Text(
+                            text = "No school today",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Color.White
+                        )
+                        phase.nextSchoolDay?.let { next ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.12f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.School,
+                                        contentDescription = null,
+                                        tint = MintCountdown,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = next.formattedSummary,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is LiveSchedulePhase.BeforeSchool -> {
+                    val startStr = ScheduleEngine.formatMinutesClock(phase.firstSlot.s, appData.h24)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HeroStatusPill(
+                            text = "Starts at $startStr",
+                            accentColor = BusYellow
+                        )
+                        Text(
+                            text = "School starts soon",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Color.White
+                        )
+                        Text(
+                            text = ScheduleEngine.formatCountdown(phase.remainingSeconds),
+                            style = CountdownHeroStyle,
+                            color = accentColor,
+                            modifier = Modifier.testTag("hero_countdown_text")
+                        )
+                        Text(
+                            text = "First slot: ${phase.firstSlotLabel}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.82f)
+                        )
+                    }
+                }
+
+                is LiveSchedulePhase.InSlot -> {
+                    val timeRange = "${ScheduleEngine.formatMinutesClock(phase.slot.s, appData.h24)} – ${ScheduleEngine.formatMinutesClock(phase.slot.e, appData.h24)}"
+                    val animatedProgress by animateFloatAsState(
+                        targetValue = phase.progress,
+                        animationSpec = spring(stiffness = 220f),
+                        label = "slot_progress"
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HeroStatusPill(
+                                text = phase.slotDisplayName,
+                                accentColor = accentColor
+                            )
+                            Text(
+                                text = timeRange,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White.copy(alpha = 0.82f)
+                            )
+                        }
+
+                        if (phase.isActiveClass) {
+                            val parsed = phase.parsedPeriod!!
+                            Text(
+                                text = parsed.subject,
+                                style = MaterialTheme.typography.displayLarge,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("hero_subject_text")
+                            )
+                            parsed.className?.let { cls ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = BusYellow
+                                ) {
+                                    Text(
+                                        text = "Go to class $cls",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BusYellowDarkInk,
+                                        modifier = Modifier
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                            .testTag("hero_class_chip")
+                                    )
+                                }
+                            }
+                        } else {
+                            val label = if (phase.parsedPeriod?.isFree == true) "Free period" else phase.slotDisplayName
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.displaySmall,
+                                color = Color.White,
+                                modifier = Modifier.testTag("hero_subject_text")
+                            )
+                        }
+
+                        Text(
+                            text = ScheduleEngine.formatCountdown(phase.remainingSeconds),
+                            style = CountdownHeroStyle,
+                            color = accentColor,
+                            modifier = Modifier.testTag("hero_countdown_text")
+                        )
+
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            color = accentColor,
+                            trackColor = Color.White.copy(alpha = 0.18f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+
+                        if (phase.note != null || phase.lastTopic != null) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                phase.note?.let { note ->
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.StickyNote2,
+                                            contentDescription = "Period note",
+                                            tint = accentColor,
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Note: $note",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                                phase.lastTopic?.let { topic ->
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                            contentDescription = "Last topic covered",
+                                            tint = accentColor,
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Last topic: ${topic.t} (${topic.d})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White.copy(alpha = 0.92f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is LiveSchedulePhase.BetweenSlots -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HeroStatusPill(
+                            text = "Between slots",
+                            accentColor = MintCountdown
+                        )
+                        Text(
+                            text = "Break",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Color.White
+                        )
+                        Text(
+                            text = ScheduleEngine.formatCountdown(phase.remainingSeconds),
+                            style = CountdownHeroStyle,
+                            color = MintCountdown,
+                            modifier = Modifier.testTag("hero_countdown_text")
+                        )
+                    }
+                }
+
+                is LiveSchedulePhase.SchoolOver -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HeroStatusPill(
+                            text = "Done for today",
+                            accentColor = MintCountdown
+                        )
+                        Text(
+                            text = "School over",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Color.White
+                        )
+                        phase.nextSchoolDay?.let { next ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.12f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = MintCountdown,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = next.formattedSummary,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatusPill(
+    text: String,
+    accentColor: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
+        )
+    }
+}
+
+@Composable
+private fun UpNextCard(
+    upNext: UpNextInfo,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = modifier.testTag("up_next_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "UP NEXT",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = upNext.startTimeFormatted,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    val primaryTitle = when {
+                        upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree ->
+                            "${upNext.slotDisplayName} • ${upNext.parsedPeriod.subject}"
+                        upNext.parsedPeriod?.isFree == true ->
+                            "${upNext.slotDisplayName} • Free period"
+                        else -> upNext.slotDisplayName
+                    }
+                    Text(
+                        text = primaryTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                val cls = upNext.parsedPeriod?.className
+                if (cls != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BusYellow
+                    ) {
+                        Text(
+                            text = "Class $cls",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = BusYellowDarkInk,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            upNext.note?.let { note ->
+                Text(
+                    text = "Note: $note",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            upNext.lastTopic?.let { topic ->
+                Text(
+                    text = "Last topic: ${topic.t} (${topic.d})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (upNext.isNonClassSlot && upNext.nextClassAfterSlot != null) {
+                val ptr = upNext.nextClassAfterSlot
+                val clsPart = ptr.parsed.className?.let { " (Class $it)" }.orEmpty()
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Next class: ${ptr.parsed.subject}$clsPart at ${ptr.startTimeFormatted}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionCard(
+    title: String,
+    body: String,
+    buttonLabel: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.WarningAmber,
+                contentDescription = null,
+                tint = BusYellow,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag(testTag)
+            ) {
+                Text(buttonLabel)
+            }
+        }
+    }
+}

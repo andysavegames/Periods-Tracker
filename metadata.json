@@ -1,0 +1,6 @@
+{
+  "name": "Period Timer",
+  "description": "Offline-first school timetable and live period countdown app for teachers with lock-screen live status, home/lock widgets, exact bell alerts, special schedules, notes/topic log, and Excel/CSV import.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

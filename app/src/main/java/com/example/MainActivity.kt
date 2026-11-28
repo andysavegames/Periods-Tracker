@@ -1,0 +1,535 @@
+package com.example
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarViewWeek
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.outlined.CalendarViewWeek
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Today
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.alerts.AlertScheduler
+import com.example.alerts.DeepLinkActions
+import com.example.alerts.NotificationHelper
+import com.example.domain.ScheduleEngine
+import com.example.ui.AppTab
+import com.example.ui.PeriodTimerViewModel
+import com.example.ui.components.PeriodEditSheet
+import com.example.ui.screens.DayScreen
+import com.example.ui.screens.NowScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.WeekScreen
+import com.example.ui.theme.BusYellow
+import com.example.ui.theme.NavyHero
+import com.example.ui.theme.PeriodTimerTheme
+import com.example.ui.theme.TabularClockStyle
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: PeriodTimerViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        NotificationHelper.ensureChannels(applicationContext)
+        handleIncomingIntent(intent)
+
+        setContent {
+            val appData by viewModel.appData.collectAsStateWithLifecycle()
+            PeriodTimerTheme(themeMode = appData.theme) {
+                PeriodTimerAppShell(
+                    viewModel = viewModel,
+                    onLaunchDeskMode = {
+                        startActivity(Intent(this, DeskModeActivity::class.java))
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val navAction = intent?.getStringExtra(DeepLinkActions.EXTRA_NAV_ACTION)
+        if (navAction != null) {
+            viewModel.handleDeepLink(navAction)
+            intent.removeExtra(DeepLinkActions.EXTRA_NAV_ACTION)
+        }
+    }
+}
+
+@Composable
+private fun PeriodTimerAppShell(
+    viewModel: PeriodTimerViewModel,
+    onLaunchDeskMode: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val appData by viewModel.appData.collectAsStateWithLifecycle()
+    val now by viewModel.now.collectAsStateWithLifecycle()
+    val liveState by viewModel.liveState.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val selectedDayDate by viewModel.selectedDayDate.collectAsStateWithLifecycle()
+    val editTarget by viewModel.editTarget.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val showBackupNudge by viewModel.showBackupNudge.collectAsStateWithLifecycle()
+    val lastImportResult by viewModel.lastImportResult.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Track permission status and refresh when returning from system settings
+    var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
+    var hasExactAlarm by remember { mutableStateOf(AlertScheduler.canScheduleExactAlarms(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
+                hasExactAlarm = AlertScheduler.canScheduleExactAlarms(context)
+                viewModel.refreshSystemSurfacesNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted
+        if (granted) {
+            viewModel.refreshSystemSurfacesNow()
+            viewModel.showMessage("Notifications enabled for Period Timer.")
+        } else {
+            viewModel.showMessage("Notifications denied — enable in Android Settings anytime.")
+        }
+    }
+
+    val spreadsheetPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val fileName = resolveDisplayName(context, uri)
+            viewModel.importSpreadsheet(uri, fileName)
+        }
+    }
+
+    val backupJsonPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromUri(uri)
+        }
+    }
+
+    LaunchedEffect(snackbarMessage) {
+        snackbarMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    // Back from secondary tabs returns to Now
+    BackHandler(enabled = selectedTab != AppTab.NOW) {
+        viewModel.selectTab(AppTab.NOW)
+    }
+
+    val copyBackupAction: (Boolean) -> Unit = { shareAlso ->
+        val json = viewModel.exportBackupJson()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Period Timer Backup", json))
+        viewModel.dismissBackupNudge()
+        if (shareAlso) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_SUBJECT, "Period Timer Backup")
+                putExtra(Intent.EXTRA_TEXT, json)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share Period Timer backup"))
+        } else {
+            viewModel.showMessage("Backup JSON copied to clipboard.")
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 720.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                PeriodTimerTopHeader(
+                    teacherName = appData.teacher,
+                    dateText = ScheduleEngine.formatHeaderDate(now.toLocalDate()),
+                    clockText = ScheduleEngine.formatCurrentClock(now.toLocalTime(), appData.h24)
+                )
+            },
+            bottomBar = {
+                if (!useNavRail) {
+                    SchoolBellBottomBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = viewModel::selectTab
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useNavRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        AppTab.entries.forEach { tab ->
+                            val selected = tab == selectedTab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label) }
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when (selectedTab) {
+                        AppTab.NOW -> NowScreen(
+                            appData = appData,
+                            liveState = liveState,
+                            needsNotificationPermission = !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                            needsExactAlarmPermission = !hasExactAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                            showBackupNudge = showBackupNudge,
+                            onRequestNotificationPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            onOpenExactAlarmSettings = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    runCatching {
+                                        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        viewModel.showMessage("Open Settings -> Apps -> Period Timer -> Alarms & reminders.")
+                                    }
+                                }
+                            },
+                            onOpenNotesAndTopic = viewModel::openCurrentPeriodEditor,
+                            onOpenWidgetView = onLaunchDeskMode,
+                            onToggleMuteToday = viewModel::toggleMuteToday,
+                            onCopyBackupFromNudge = { copyBackupAction(true) },
+                            onDismissBackupNudge = viewModel::dismissBackupNudge
+                        )
+
+                        AppTab.DAY -> DayScreen(
+                            appData = appData,
+                            selectedDate = selectedDayDate,
+                            now = now,
+                            onPrevDay = { viewModel.stepDay(-1) },
+                            onNextDay = { viewModel.stepDay(1) },
+                            onJumpToToday = viewModel::jumpToToday,
+                            onToggleNoSchool = { viewModel.setNoSchoolDay(selectedDayDate, it) },
+                            onSelectBellSchedule = { viewModel.assignBellScheduleForDate(selectedDayDate, it) },
+                            onTapPeriod = { periodIdx -> viewModel.openPeriodEditor(selectedDayDate, periodIdx) },
+                            onResetDayChanges = { viewModel.resetDayChanges(selectedDayDate) }
+                        )
+
+                        AppTab.WEEK -> WeekScreen(
+                            appData = appData,
+                            today = now.toLocalDate(),
+                            onTapCell = { dayNum, periodIdx ->
+                                viewModel.openWeekCellEditor(dayNum, periodIdx)
+                            }
+                        )
+
+                        AppTab.SETTINGS -> SettingsScreen(
+                            appData = appData,
+                            lastImportResult = lastImportResult,
+                            onUpdateSettings = viewModel::updateSettings,
+                            onSaveBellSchedule = viewModel::saveBellSchedule,
+                            onCreateBellScheduleCopy = viewModel::createBellScheduleCopy,
+                            onDeleteBellSchedule = viewModel::deleteBellSchedule,
+                            onAddHolidayRange = viewModel::addHolidayRange,
+                            onRemoveHolidayRange = viewModel::removeHolidayRange,
+                            onPickSpreadsheetFile = {
+                                spreadsheetPicker.launch(
+                                    arrayOf(
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        "text/csv",
+                                        "text/comma-separated-values",
+                                        "application/csv",
+                                        "application/vnd.ms-excel",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            onCopyAndShareBackup = copyBackupAction,
+                            onRestoreBackupJson = viewModel::restoreBackupFromJson,
+                            onPickBackupFile = {
+                                backupJsonPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onResetTimetable = viewModel::resetToOriginalTimetable,
+                            onShowMessage = viewModel::showMessage
+                        )
+                    }
+
+                    // Watermark on main screen: 10sp, 70% opacity, bottom right above the tab bar
+                    if (selectedTab == AppTab.NOW) {
+                        Text(
+                            text = stringResource(R.string.watermark_credit),
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = 6.dp)
+                                .alpha(0.7f)
+                                .testTag("watermark_text")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Period edit bottom sheet
+    editTarget?.let { target ->
+        PeriodEditSheet(
+            appData = appData,
+            target = target,
+            onDismiss = viewModel::dismissPeriodEditor,
+            onSave = { newText, permanent, note, newTopic ->
+                viewModel.savePeriodEdit(target.date, target.periodIndex, newText, permanent, note, newTopic)
+            },
+            onMarkFree = { permanent, note ->
+                viewModel.savePeriodEdit(target.date, target.periodIndex, "", permanent, note, "")
+            },
+            onSwapWith = { otherIdx, permanent ->
+                viewModel.swapPeriods(target.date, target.periodIndex, otherIdx, permanent)
+            },
+            onUndoDayChange = {
+                viewModel.undoDayPeriodChange(target.date, target.periodIndex)
+            },
+            onDone = { effectiveText, note, newTopic ->
+                viewModel.saveNoteAndTopicDone(target.date, target.periodIndex, effectiveText, note, newTopic)
+            }
+        )
+    }
+}
+
+@Composable
+private fun PeriodTimerTopHeader(
+    teacherName: String,
+    dateText: String,
+    clockText: String
+) {
+    Surface(
+        color = NavyHero,
+        shadowElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = teacherName.ifBlank { "Period Timer" },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = androidx.compose.ui.graphics.Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("header_teacher_title")
+                )
+                Text(
+                    text = dateText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.testTag("header_date_text")
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f)
+            ) {
+                Text(
+                    text = clockText,
+                    style = TabularClockStyle,
+                    color = BusYellow,
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("header_clock_text")
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Custom School Bell bottom tab bar featuring a crisp bus-yellow underline on the active tab
+ * and proper WindowInsets.navigationBars safe padding.
+ */
+@Composable
+private fun SchoolBellBottomBar(
+    selectedTab: AppTab,
+    onSelectTab: (AppTab) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectTab(tab) }
+                        .padding(vertical = 6.dp)
+                        .testTag("tab_${tab.name.lowercase()}")
+                ) {
+                    Icon(
+                        imageVector = tabIcon(tab, selected),
+                        contentDescription = tab.label,
+                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (selected) BusYellow else androidx.compose.ui.graphics.Color.Transparent)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
+    AppTab.NOW -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
+    AppTab.DAY -> if (selected) Icons.Filled.Today else Icons.Outlined.Today
+    AppTab.WEEK -> if (selected) Icons.Filled.CalendarViewWeek else Icons.Outlined.CalendarViewWeek
+    AppTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+}
+
+private fun resolveDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment
+}

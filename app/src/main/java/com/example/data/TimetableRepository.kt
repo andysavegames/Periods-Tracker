@@ -1,0 +1,319 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.ScheduleEngine
+import com.example.domain.SpreadsheetImportResult
+import com.example.model.AppData
+import com.example.model.BellSlot
+import com.example.model.DefaultSeedData
+import com.example.model.HolidayRange
+import com.example.model.TopicEntry
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONObject
+import java.time.LocalDate
+
+private val Context.periodTimerDataStore: DataStore<Preferences> by preferencesDataStore(name = "period_timer_prefs")
+
+class TimetableRepository(private val context: Context) {
+
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+    private val adapter = moshi.adapter(AppData::class.java)
+
+    val appDataFlow: Flow<AppData> = context.periodTimerDataStore.data.map { prefs ->
+        val raw = prefs[KEY_APP_DATA]
+        if (raw.isNullOrBlank()) {
+            DefaultSeedData.createDefaultAppData()
+        } else {
+            runCatching { adapter.fromJson(raw) }.getOrNull()
+                ?: DefaultSeedData.createDefaultAppData()
+        }
+    }
+
+    suspend fun getSnapshot(): AppData = appDataFlow.first()
+
+    suspend fun updateData(transform: (AppData) -> AppData): AppData {
+        var updated = DefaultSeedData.createDefaultAppData()
+        context.periodTimerDataStore.edit { prefs ->
+            val current = prefs[KEY_APP_DATA]?.let { runCatching { adapter.fromJson(it) }.getOrNull() }
+                ?: DefaultSeedData.createDefaultAppData()
+            updated = pruneOldOverrides(transform(current))
+            prefs[KEY_APP_DATA] = adapter.toJson(updated)
+        }
+        return updated
+    }
+
+    private fun pruneOldOverrides(data: AppData, today: LocalDate = LocalDate.now()): AppData {
+        val cutoff = today.minusDays(60)
+        val filteredOv = data.ov.filterKeys { iso ->
+            val parsed = runCatching { LocalDate.parse(iso) }.getOrNull()
+            parsed == null || !parsed.isBefore(cutoff)
+        }
+        val filteredPn = data.pn.filterKeys { key ->
+            val datePart = key.substringBeforeLast("-", "")
+            val parsed = runCatching { LocalDate.parse(datePart) }.getOrNull()
+            parsed == null || !parsed.isBefore(cutoff)
+        }
+        return if (filteredOv.size == data.ov.size && filteredPn.size == data.pn.size) {
+            data
+        } else {
+            data.copy(ov = filteredOv, pn = filteredPn)
+        }
+    }
+
+    suspend fun savePeriodEdit(
+        date: LocalDate,
+        periodIndex: Int,
+        newText: String,
+        permanent: Boolean,
+        note: String,
+        newTopic: String
+    ): AppData = updateData { current ->
+        val iso = ScheduleEngine.isoDate(date)
+        val trimmed = newText.trim()
+        val key = periodIndex.toString()
+
+        var nextTt = current.tt
+        val nextOv = current.ov.toMutableMap()
+
+        if (permanent) {
+            val wk = ScheduleEngine.weekdayKey(date)
+            if (wk != null) {
+                val mutableRow = current.tt[wk]?.toMutableList() ?: MutableList(8) { "" }
+                while (mutableRow.size <= periodIndex) mutableRow.add("")
+                mutableRow[periodIndex] = trimmed
+                nextTt = current.tt + (wk to mutableRow)
+            }
+            // Remove any one-day override for that date and period
+            val dayMap = nextOv[iso]?.toMutableMap()
+            if (dayMap != null) {
+                dayMap.remove(key)
+                if (dayMap.isEmpty()) nextOv.remove(iso) else nextOv[iso] = dayMap
+            }
+        } else {
+            val dayMap = nextOv[iso]?.toMutableMap() ?: mutableMapOf()
+            dayMap[key] = trimmed
+            nextOv[iso] = dayMap
+        }
+
+        val noteKey = ScheduleEngine.periodNoteKey(date, periodIndex)
+        val nextPn = current.pn.toMutableMap()
+        if (note.isBlank()) {
+            nextPn.remove(noteKey)
+        } else {
+            nextPn[noteKey] = note.trim()
+        }
+
+        val nextTp = addTopicToMap(current.tp, trimmed, newTopic, date)
+
+        current.copy(
+            tt = nextTt,
+            ov = nextOv,
+            pn = nextPn,
+            tp = nextTp
+        )
+    }
+
+    suspend fun saveNoteAndTopicOnly(
+        date: LocalDate,
+        periodIndex: Int,
+        effectiveText: String,
+        note: String,
+        newTopic: String
+    ): AppData = updateData { current ->
+        val noteKey = ScheduleEngine.periodNoteKey(date, periodIndex)
+        val nextPn = current.pn.toMutableMap()
+        if (note.isBlank()) nextPn.remove(noteKey) else nextPn[noteKey] = note.trim()
+        val nextTp = addTopicToMap(current.tp, effectiveText, newTopic, date)
+        current.copy(pn = nextPn, tp = nextTp)
+    }
+
+    private fun addTopicToMap(
+        existing: Map<String, List<TopicEntry>>,
+        periodRawText: String,
+        newTopic: String,
+        date: LocalDate
+    ): Map<String, List<TopicEntry>> {
+        val cleanTopic = newTopic.trim()
+        val classKey = ScheduleEngine.classKey(periodRawText)
+        if (cleanTopic.isEmpty() || classKey.isEmpty()) return existing
+
+        val list = existing[classKey].orEmpty().toMutableList()
+        val entry = TopicEntry(d = ScheduleEngine.topicDateStamp(date), t = cleanTopic)
+        list.add(0, entry)
+        val trimmedList = list.take(20)
+        return existing + (classKey to trimmedList)
+    }
+
+    suspend fun swapPeriods(
+        date: LocalDate,
+        periodIndexA: Int,
+        periodIndexB: Int,
+        permanent: Boolean
+    ): AppData = updateData { current ->
+        if (periodIndexA == periodIndexB) return@updateData current
+        val textA = ScheduleEngine.effectivePeriodText(current, date, periodIndexA)
+        val textB = ScheduleEngine.effectivePeriodText(current, date, periodIndexB)
+        val iso = ScheduleEngine.isoDate(date)
+
+        var nextTt = current.tt
+        val nextOv = current.ov.toMutableMap()
+
+        if (permanent) {
+            val wk = ScheduleEngine.weekdayKey(date)
+            if (wk != null) {
+                val row = current.tt[wk]?.toMutableList() ?: MutableList(8) { "" }
+                while (row.size < 8) row.add("")
+                row[periodIndexA] = textB
+                row[periodIndexB] = textA
+                nextTt = current.tt + (wk to row)
+            }
+            val dayMap = nextOv[iso]?.toMutableMap()
+            if (dayMap != null) {
+                dayMap.remove(periodIndexA.toString())
+                dayMap.remove(periodIndexB.toString())
+                if (dayMap.isEmpty()) nextOv.remove(iso) else nextOv[iso] = dayMap
+            }
+        } else {
+            val dayMap = nextOv[iso]?.toMutableMap() ?: mutableMapOf()
+            dayMap[periodIndexA.toString()] = textB
+            dayMap[periodIndexB.toString()] = textA
+            nextOv[iso] = dayMap
+        }
+
+        current.copy(tt = nextTt, ov = nextOv)
+    }
+
+    suspend fun undoDayPeriodChange(date: LocalDate, periodIndex: Int): AppData = updateData { current ->
+        val iso = ScheduleEngine.isoDate(date)
+        val nextOv = current.ov.toMutableMap()
+        val dayMap = nextOv[iso]?.toMutableMap()
+        if (dayMap != null) {
+            dayMap.remove(periodIndex.toString())
+            if (dayMap.isEmpty()) nextOv.remove(iso) else nextOv[iso] = dayMap
+        }
+        current.copy(ov = nextOv)
+    }
+
+    suspend fun resetDayChanges(date: LocalDate): AppData = updateData { current ->
+        val iso = ScheduleEngine.isoDate(date)
+        val nextOv = current.ov - iso
+        val nextHol = current.hol - iso
+        val nextSched = current.sched - iso
+        val nextPn = current.pn.filterKeys { !it.startsWith("$iso-") }
+        current.copy(ov = nextOv, hol = nextHol, sched = nextSched, pn = nextPn)
+    }
+
+    suspend fun setNoSchoolDay(date: LocalDate, isNoSchool: Boolean): AppData = updateData { current ->
+        val iso = ScheduleEngine.isoDate(date)
+        val nextHol = if (isNoSchool) current.hol + (iso to true) else current.hol - iso
+        current.copy(hol = nextHol)
+    }
+
+    suspend fun assignBellScheduleForDate(date: LocalDate, scheduleName: String?): AppData = updateData { current ->
+        val iso = ScheduleEngine.isoDate(date)
+        val nextSched = if (scheduleName.isNullOrBlank()) {
+            current.sched - iso
+        } else {
+            current.sched + (iso to scheduleName)
+        }
+        current.copy(sched = nextSched)
+    }
+
+    suspend fun saveBellSchedule(scheduleName: String?, slots: List<BellSlot>): AppData = updateData { current ->
+        val sorted = slots.sortedBy { it.s }
+        if (scheduleName.isNullOrBlank()) {
+            current.copy(bells = sorted)
+        } else {
+            current.copy(prof = current.prof + (scheduleName to sorted))
+        }
+    }
+
+    suspend fun createBellScheduleCopy(newName: String, sourceSlots: List<BellSlot>): AppData = updateData { current ->
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return@updateData current
+        current.copy(prof = current.prof + (trimmed to sourceSlots.sortedBy { it.s }))
+    }
+
+    suspend fun deleteBellSchedule(scheduleName: String): AppData = updateData { current ->
+        val nextProf = current.prof - scheduleName
+        val nextSched = current.sched.filterValues { it != scheduleName }
+        current.copy(prof = nextProf, sched = nextSched)
+    }
+
+    suspend fun addHolidayRange(name: String, fromDate: LocalDate, toDate: LocalDate): AppData = updateData { current ->
+        val entry = HolidayRange(
+            a = ScheduleEngine.isoDate(fromDate),
+            b = ScheduleEngine.isoDate(toDate),
+            n = name.trim().ifEmpty { "Holiday" }
+        )
+        current.copy(hr = (current.hr + entry).sortedBy { it.a })
+    }
+
+    suspend fun removeHolidayRange(index: Int): AppData = updateData { current ->
+        if (index !in current.hr.indices) return@updateData current
+        val next = current.hr.toMutableList().apply { removeAt(index) }
+        current.copy(hr = next)
+    }
+
+    suspend fun toggleMuteForDate(date: LocalDate): AppData = updateData { current ->
+        val iso = ScheduleEngine.isoDate(date)
+        val nextMuted = if (current.mutedDate == iso) null else iso
+        current.copy(mutedDate = nextMuted)
+    }
+
+    suspend fun applySpreadsheetImport(result: SpreadsheetImportResult): AppData = updateData { current ->
+        if (!result.success) return@updateData current
+        current.copy(
+            tt = result.timetable ?: current.tt,
+            bells = result.bells ?: current.bells,
+            teacher = result.teacherName?.takeIf { it.isNotBlank() } ?: current.teacher,
+            // Importing clears one-day overrides, but keeps notes, topics, holidays and schedules
+            ov = emptyMap()
+        )
+    }
+
+    suspend fun resetToOriginalTimetable(): AppData = updateData { current ->
+        DefaultSeedData.createDefaultAppData(keepTheme = current.theme)
+    }
+
+    fun exportBackupJson(data: AppData): String = adapter.toJson(data)
+
+    fun validateAndParseBackupJson(rawJson: String): Result<AppData> {
+        return try {
+            val jsonObj = JSONObject(rawJson)
+            if (!jsonObj.has("tt") || !jsonObj.has("bells")) {
+                return Result.failure(IllegalArgumentException("Backup JSON must include both \"tt\" and \"bells\"."))
+            }
+            val bellsArr = jsonObj.optJSONArray("bells")
+            val ttObj = jsonObj.optJSONObject("tt")
+            if (bellsArr == null || bellsArr.length() == 0 || ttObj == null || ttObj.length() == 0) {
+                return Result.failure(IllegalArgumentException("\"tt\" and \"bells\" cannot be empty."))
+            }
+            val parsed = adapter.fromJson(rawJson)
+                ?: return Result.failure(IllegalArgumentException("Could not decode backup JSON."))
+            if (parsed.bells.isEmpty() || parsed.tt.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Parsed timetable or bells were empty."))
+            }
+            Result.success(parsed)
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Invalid JSON format: ${e.message}"))
+        }
+    }
+
+    suspend fun restoreBackup(data: AppData): AppData = updateData { data }
+
+    companion object {
+        private val KEY_APP_DATA = stringPreferencesKey("period_timer_app_data_json")
+    }
+}

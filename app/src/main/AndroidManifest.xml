@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Notifications on Android 13+ (requested at runtime with explanation) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Exact alarms for reliable school bell alerts when the app is closed -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Reschedule bell alerts after device reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Vibration for bell alerts -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MyApplication">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Full-screen read-only Desk Mode / Widget View (supports showing over lock screen) -->
+        <activity
+            android:name=".DeskModeActivity"
+            android:exported="false"
+            android:label="@string/desk_mode_label"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.MyApplication"
+            android:turnScreenOn="true" />
+
+        <!-- Exact alarm receiver for slot starts, pre-end warnings, and widget/live notification transitions -->
+        <receiver
+            android:name=".alerts.PeriodAlertReceiver"
+            android:exported="false" />
+
+        <!-- Notification quick-action receiver (e.g., Mute/Unmute today without unlocking) -->
+        <receiver
+            android:name=".alerts.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- Reschedules alarms and refreshes widgets/live notification after reboot or time/timezone changes -->
+        <receiver
+            android:name=".alerts.BootAndTimeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Compact 2x1 Home & Lock Screen Widget -->
+        <receiver
+            android:name=".widget.PeriodWidgetSmallProvider"
+            android:exported="true"
+            android:label="@string/widget_small_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_period_small_info" />
+        </receiver>
+
+        <!-- Detailed 4x2 Home & Lock Screen Widget -->
+        <receiver
+            android:name=".widget.PeriodWidgetMediumProvider"
+            android:exported="true"
+            android:label="@string/widget_medium_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_period_medium_info" />
+        </receiver>
+    </application>
+
+</manifest>
