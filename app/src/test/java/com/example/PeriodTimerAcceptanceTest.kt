@@ -220,7 +220,7 @@ class PeriodTimerAcceptanceTest {
         assertEquals("MATH 5A", xlsxResult.timetable!!["1"]!![0])
         assertEquals(7 * 60 + 50, xlsxResult.bells!!.first { it.k == 0 }.s)
 
-        // JSON Backup roundtrip via Moshi
+        // JSON Backup roundtrip via Moshi (including minimal Section 10 JSON without newer optional keys)
         val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
         val adapter = moshi.adapter(AppData::class.java)
         val modified = defaultData.copy(teacher = "Badrinath", h24 = true, theme = "dark")
@@ -231,6 +231,15 @@ class PeriodTimerAcceptanceTest {
         assertTrue(restored.h24)
         assertEquals("dark", restored.theme)
         assertEquals(defaultData.bells.size, restored.bells.size)
+
+        val minimalBriefJson = """
+            {"bells":[{"n":"I","t":"p","k":0,"s":470,"e":510}],"tt":{"1":["","COMPUTER 5A","","","","","",""]},"teacher":"","theme":"auto","lead":5,"notif":true,"ov":{},"hol":{},"sched":{},"prof":{},"hr":[],"pn":{},"tp":{},"h24":false,"snd":false}
+        """.trimIndent()
+        val fromMinimal = adapter.fromJson(minimalBriefJson)
+        assertNotNull(fromMinimal)
+        assertEquals("COMPUTER 5A", fromMinimal!!.tt["1"]!![1])
+        assertTrue(fromMinimal.ongoing)
+        assertTrue(fromMinimal.deskLock)
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

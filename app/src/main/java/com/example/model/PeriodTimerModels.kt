@@ -1,7 +1,5 @@
 package com.example.model
 
-import com.squareup.moshi.JsonClass
-
 /**
  * Single bell slot in a daily schedule.
  * @param n Display name (e.g., "Morning assembly", "I", "Recess / Lunch")
@@ -10,7 +8,6 @@ import com.squareup.moshi.JsonClass
  * @param s Start time in minutes since midnight
  * @param e End time in minutes since midnight
  */
-@JsonClass(generateAdapter = true)
 data class BellSlot(
     val n: String,
     val t: String,
@@ -22,7 +19,6 @@ data class BellSlot(
 /**
  * Inclusive holiday date range (YYYY-MM-DD).
  */
-@JsonClass(generateAdapter = true)
 data class HolidayRange(
     val a: String,
     val b: String,
@@ -34,7 +30,6 @@ data class HolidayRange(
  * @param d Short date display string (e.g., "27/11")
  * @param t Topic description
  */
-@JsonClass(generateAdapter = true)
 data class TopicEntry(
     val d: String,
     val t: String
@@ -43,7 +38,6 @@ data class TopicEntry(
 /**
  * Canonical offline document persisted in DataStore and exported/imported verbatim as JSON backup.
  */
-@JsonClass(generateAdapter = true)
 data class AppData(
     val bells: List<BellSlot> = DefaultSeedData.defaultBells(),
     val tt: Map<String, List<String>> = DefaultSeedData.defaultTimetable(),
