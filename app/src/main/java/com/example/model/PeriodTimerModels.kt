@@ -48,7 +48,8 @@ data class AppData(
     val ov: Map<String, Map<String, String>> = emptyMap(),
     val hol: Map<String, Boolean> = emptyMap(),
     val sched: Map<String, String> = emptyMap(),
-    val prof: Map<String, List<BellSlot>> = emptyMap(),
+    val prof: Map<String, List<BellSlot>> = DefaultSeedData.defaultProfiles(),
+    val activeProfile: String? = null, // When set, applies to all dates without a per-date sched override
     val hr: List<HolidayRange> = emptyList(),
     val pn: Map<String, String> = emptyMap(),
     val tp: Map<String, List<TopicEntry>> = emptyMap(),
@@ -68,6 +69,7 @@ object SlotType {
 
 object DefaultSeedData {
     val ROMAN_PERIODS = listOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
+    const val WINTER_PRESET_NAME = "Winter (9:40 AM)"
 
     fun defaultBells(): List<BellSlot> = listOf(
         BellSlot(n = "Morning assembly", t = SlotType.ASSEMBLY, k = null, s = 7 * 60 + 30, e = 7 * 60 + 50),
@@ -83,6 +85,27 @@ object DefaultSeedData {
         BellSlot(n = "Reading time", t = SlotType.READING, k = null, s = 13 * 60 + 20, e = 13 * 60 + 40)
     )
 
+    /**
+     * Winter bell timings (W.E.F. 2 Dec 2026): 09:40 AM Morning assembly through 03:40 PM Reading time.
+     */
+    fun winterBells(): List<BellSlot> = listOf(
+        BellSlot(n = "Morning assembly", t = SlotType.ASSEMBLY, k = null, s = 9 * 60 + 40, e = 10 * 60 + 0),
+        BellSlot(n = "I", t = SlotType.PERIOD, k = 0, s = 10 * 60 + 0, e = 10 * 60 + 40),
+        BellSlot(n = "II", t = SlotType.PERIOD, k = 1, s = 10 * 60 + 40, e = 11 * 60 + 20),
+        BellSlot(n = "III", t = SlotType.PERIOD, k = 2, s = 11 * 60 + 20, e = 11 * 60 + 55),
+        BellSlot(n = "IV", t = SlotType.PERIOD, k = 3, s = 11 * 60 + 55, e = 12 * 60 + 30),
+        BellSlot(n = "Recess / Lunch", t = SlotType.RECESS, k = null, s = 12 * 60 + 30, e = 13 * 60 + 0),
+        BellSlot(n = "V", t = SlotType.PERIOD, k = 4, s = 13 * 60 + 0, e = 13 * 60 + 35),
+        BellSlot(n = "VI", t = SlotType.PERIOD, k = 5, s = 13 * 60 + 35, e = 14 * 60 + 10),
+        BellSlot(n = "VII", t = SlotType.PERIOD, k = 6, s = 14 * 60 + 10, e = 14 * 60 + 45),
+        BellSlot(n = "VIII", t = SlotType.PERIOD, k = 7, s = 14 * 60 + 45, e = 15 * 60 + 20),
+        BellSlot(n = "Reading time", t = SlotType.READING, k = null, s = 15 * 60 + 20, e = 15 * 60 + 40)
+    )
+
+    fun defaultProfiles(): Map<String, List<BellSlot>> = mapOf(
+        WINTER_PRESET_NAME to winterBells()
+    )
+
     fun defaultTimetable(): Map<String, List<String>> = mapOf(
         "1" to listOf("", "COMPUTER 5A", "ART 2B", "COMPUTER 3A", "", "COMPUTER 4A", "ART 1B", "LIBRARY 5A"),
         "2" to listOf("COMPUTER 3B", "COMPUTER 4B", "LIBRARY 5B", "COMPUTER 5B", "", "ART 2B", "", "VE 6A"),
@@ -95,6 +118,8 @@ object DefaultSeedData {
     fun createDefaultAppData(keepTheme: String = "auto"): AppData = AppData(
         bells = defaultBells(),
         tt = defaultTimetable(),
+        prof = defaultProfiles(),
+        activeProfile = null,
         teacher = "",
         theme = keepTheme,
         lead = 5,

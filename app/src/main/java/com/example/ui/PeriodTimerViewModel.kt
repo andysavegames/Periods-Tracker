@@ -7,6 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.alerts.AlertScheduler
 import com.example.alerts.DeepLinkActions
 import com.example.data.TimetableRepository
+import com.example.domain.BellNoticeOcrScanner
+import com.example.domain.BellNoticeParseResult
+import com.example.domain.BellNoticeParser
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
 import com.example.domain.ScheduleEngine
@@ -82,6 +85,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _lastImportResult = MutableStateFlow<SpreadsheetImportResult?>(null)
     val lastImportResult: StateFlow<SpreadsheetImportResult?> = _lastImportResult.asStateFlow()
 
+    private val _isScanningBellImage = MutableStateFlow(false)
+    val isScanningBellImage: StateFlow<Boolean> = _isScanningBellImage.asStateFlow()
+
+    private val _pendingBellParse = MutableStateFlow<BellNoticeParseResult?>(null)
+    val pendingBellParse: StateFlow<BellNoticeParseResult?> = _pendingBellParse.asStateFlow()
+
     private var lastSyncedPhaseKey: String? = null
 
     init {
@@ -102,8 +111,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
-        // Initial sync on app start
+        // Initial migration & sync on app start
         viewModelScope.launch {
+            repo.ensureDefaultPresetsMigrated()
             val snapshot = repo.getSnapshot()
             syncSystemSurfaces(snapshot, LocalDateTime.now())
         }
@@ -288,6 +298,67 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             val updated = repo.deleteBellSchedule(name)
             syncSystemSurfaces(updated)
             showMessage("Deleted schedule \"$name\".")
+        }
+    }
+
+    fun setActiveBellSchedule(scheduleName: String?) {
+        viewModelScope.launch {
+            val updated = repo.setActiveBellSchedule(scheduleName)
+            syncSystemSurfaces(updated)
+            val label = scheduleName ?: "Default (7:30 AM)"
+            showMessage("Now using \"$label\" for all school days.")
+        }
+    }
+
+    fun scanBellNoticeImage(uri: Uri) {
+        viewModelScope.launch {
+            _isScanningBellImage.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    BellNoticeOcrScanner.scanImageUri(getApplication<Application>().applicationContext, uri)
+                }
+                if (result.success) {
+                    _pendingBellParse.value = result
+                } else {
+                    showMessage(result.errorMessage ?: "Could not read bell timings from image.")
+                }
+            } finally {
+                _isScanningBellImage.value = false
+            }
+        }
+    }
+
+    fun parseBellNoticeText(rawText: String) {
+        val result = BellNoticeParser.parseRawText(rawText)
+        if (result.success) {
+            _pendingBellParse.value = result
+        } else {
+            showMessage(result.errorMessage ?: "Could not detect bell timings in pasted text.")
+        }
+    }
+
+    fun dismissPendingBellParse() {
+        _pendingBellParse.value = null
+    }
+
+    fun applyParsedBellSchedule(
+        targetPresetName: String?,
+        slots: List<BellSlot>,
+        activateForAllDays: Boolean
+    ) {
+        viewModelScope.launch {
+            val updated = repo.applyParsedBellSchedule(targetPresetName, slots, activateForAllDays)
+            syncSystemSurfaces(updated)
+            _pendingBellParse.value = null
+            _showBackupNudge.value = true
+            val nameLabel = targetPresetName?.trim().takeUnless { it.isNullOrEmpty() } ?: "Default"
+            showMessage(
+                if (activateForAllDays) {
+                    "Saved & activated \"$nameLabel\" (${slots.size} slots) for all days."
+                } else {
+                    "Saved \"$nameLabel\" (${slots.size} slots) to presets."
+                }
+            )
         }
     }
 

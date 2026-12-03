@@ -89,7 +89,13 @@ fun DayScreen(
     val holidayRangeName = ScheduleEngine.isInHolidayRange(appData, selectedDate)
     val manualNoSchool = appData.hol[iso] == true
     val (isNoSchool, noSchoolReason) = ScheduleEngine.isNoSchool(appData, selectedDate)
-    val assignedSchedule = ScheduleEngine.effectiveScheduleNameForDate(appData, selectedDate)
+    val dateOverrideSchedule = ScheduleEngine.dateOverrideScheduleName(appData, selectedDate)
+    val activeGlobalSchedule = ScheduleEngine.effectiveActiveProfileName(appData)
+    val effectiveScheduleLabel = when {
+        dateOverrideSchedule != null -> "$dateOverrideSchedule (this day)"
+        activeGlobalSchedule != null -> "$activeGlobalSchedule (active)"
+        else -> "Default"
+    }
     val slots = remember(appData, selectedDate, now.minute, now.hour) {
         ScheduleEngine.buildDaySlots(appData, selectedDate, now)
     }
@@ -227,7 +233,7 @@ fun DayScreen(
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.testTag("day_bell_schedule_dropdown")
                                 ) {
-                                    Text(assignedSchedule ?: "Default")
+                                    Text(effectiveScheduleLabel)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
                                         imageVector = Icons.Default.ArrowDropDown,
@@ -239,7 +245,15 @@ fun DayScreen(
                                     onDismissRequest = { scheduleDropdownExpanded = false }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Default") },
+                                        text = {
+                                            Text(
+                                                if (activeGlobalSchedule != null) {
+                                                    "Follow active ($activeGlobalSchedule)"
+                                                } else {
+                                                    "Default"
+                                                }
+                                            )
+                                        },
                                         onClick = {
                                             scheduleDropdownExpanded = false
                                             onSelectBellSchedule(null)

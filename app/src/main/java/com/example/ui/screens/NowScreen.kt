@@ -3,7 +3,9 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -31,12 +34,12 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Backup
-import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.domain.HeroStyle
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
@@ -65,8 +69,10 @@ import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.CountdownHeroStyle
 import com.example.ui.theme.MintCountdown
+import com.example.ui.theme.NavyHero
 import com.example.ui.theme.NavyHeroBottom
 import com.example.ui.theme.NavyHeroTop
+import com.example.ui.theme.TabularClockStyle
 import com.example.ui.theme.TealRelaxedBottom
 import com.example.ui.theme.TealRelaxedTop
 
@@ -80,6 +86,7 @@ fun NowScreen(
     onRequestNotificationPermission: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenNotesAndTopic: () -> Unit,
+    onTapUpNextPeriod: (Int) -> Unit,
     onOpenWidgetView: () -> Unit,
     onToggleMuteToday: () -> Unit,
     onCopyBackupFromNudge: () -> Unit,
@@ -208,10 +215,11 @@ fun NowScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Up Next Card
+            // Up Next Card (redesigned for instant hallway clarity)
             liveState.upNext?.let { upNext ->
                 UpNextCard(
                     upNext = upNext,
+                    onTapPeriod = onTapUpNextPeriod,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -485,7 +493,7 @@ private fun HeroLiveCard(
                                 phase.note?.let { note ->
                                     Row(verticalAlignment = Alignment.Top) {
                                         Icon(
-                                            imageVector = Icons.Outlined.StickyNote2,
+                                            imageVector = Icons.AutoMirrored.Outlined.StickyNote2,
                                             contentDescription = "Period note",
                                             tint = accentColor,
                                             modifier = Modifier
@@ -618,20 +626,30 @@ private fun HeroStatusPill(
 @Composable
 private fun UpNextCard(
     upNext: UpNextInfo,
+    onTapPeriod: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasDirectClass = !upNext.isNonClassSlot && upNext.parsedPeriod != null
+    val borderStroke = if (hasDirectClass) {
+        BorderStroke(1.5.dp, BusYellow)
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+    }
+
     Card(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = borderStroke,
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = modifier.testTag("up_next_card")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Top bar: UP NEXT + live relative minutes + exact bell start time
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -641,97 +659,277 @@ private fun UpNextCard(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "UP NEXT",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = upNext.startTimeFormatted,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    val primaryTitle = when {
-                        upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree ->
-                            "${upNext.slotDisplayName} • ${upNext.parsedPeriod.subject}"
-                        upNext.parsedPeriod?.isFree == true ->
-                            "${upNext.slotDisplayName} • Free period"
-                        else -> upNext.slotDisplayName
-                    }
-                    Text(
-                        text = primaryTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                val cls = upNext.parsedPeriod?.className
-                if (cls != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = BusYellow
-                    ) {
-                        Text(
-                            text = "Class $cls",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = BusYellowDarkInk,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            upNext.note?.let { note ->
-                Text(
-                    text = "Note: $note",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            upNext.lastTopic?.let { topic ->
-                Text(
-                    text = "Last topic: ${topic.t} (${topic.d})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (upNext.isNonClassSlot && upNext.nextClassAfterSlot != null) {
-                val ptr = upNext.nextClassAfterSlot
-                val clsPart = ptr.parsed.className?.let { " (Class $it)" }.orEmpty()
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Text(
-                        text = "Next class: ${ptr.parsed.subject}$clsPart at ${ptr.startTimeFormatted}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        text = "${formatRelativeMinutes(upNext.minutesUntilStart)} • ${upNext.startTimeFormatted}",
+                        style = TabularClockStyle,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("up_next_time_badge")
+                    )
+                }
+            }
+
+            if (hasDirectClass) {
+                val parsed = upNext.parsedPeriod!!
+                NextClassWayfindingRow(
+                    periodBadge = upNext.periodShortLabel,
+                    durationLabel = "${upNext.durationMinutes}m",
+                    subject = parsed.subject,
+                    className = parsed.className,
+                    timeWindow = "${upNext.startTimeFormatted} – ${upNext.endTimeFormatted}",
+                    note = upNext.note,
+                    lastTopic = upNext.lastTopic?.let { "${it.t} (${it.d})" },
+                    onClick = upNext.slot.k?.let { idx -> { onTapPeriod(idx) } },
+                    testTag = "up_next_class_row"
+                )
+            } else {
+                // Calm strip for Free Period / Recess / Assembly / Reading
+                val breakLabel = if (upNext.parsedPeriod?.isFree == true) {
+                    "${upNext.slotDisplayName} • Free period"
+                } else {
+                    upNext.slotDisplayName
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (upNext.slot.k != null) {
+                                Modifier.clickable { onTapPeriod(upNext.slot.k) }
+                            } else Modifier
+                        )
+                        .testTag("up_next_break_strip")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondary
+                        ) {
+                            Text(
+                                text = upNext.periodShortLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = breakLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "${upNext.startTimeFormatted} – ${upNext.endTimeFormatted} (${upNext.durationMinutes} min)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+
+                // Clear separated spotlight for the Next Actual Class to Attend
+                upNext.nextClassAfterSlot?.let { ptr ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "NEXT CLASS TO ATTEND",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${formatRelativeMinutes(ptr.minutesUntilStart)} • ${ptr.startTimeFormatted}",
+                            style = TabularClockStyle,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    NextClassWayfindingRow(
+                        periodBadge = ptr.periodShortLabel,
+                        durationLabel = "${(ptr.slot.e - ptr.slot.s).coerceAtLeast(1)}m",
+                        subject = ptr.parsed.subject,
+                        className = ptr.parsed.className,
+                        timeWindow = "${ptr.slotDisplayName} • ${ptr.startTimeFormatted}",
+                        note = null,
+                        lastTopic = null,
+                        onClick = ptr.slot.k?.let { idx -> { onTapPeriod(idx) } },
+                        testTag = "up_next_following_class_row"
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NextClassWayfindingRow(
+    periodBadge: String,
+    durationLabel: String,
+    subject: String,
+    className: String?,
+    timeWindow: String,
+    note: String?,
+    lastTopic: String?,
+    onClick: (() -> Unit)?,
+    testTag: String
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Left Navy Period Pillar
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = NavyHero,
+                    modifier = Modifier.width(58.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = "PER",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                        Text(
+                            text = periodBadge,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = BusYellow,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = durationLabel,
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.75f)
+                        )
+                    }
+                }
+
+                // Middle Subject & Bell Window
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = subject,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = timeWindow,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Right High-Visibility Bus-Yellow Destination Class Tile
+                if (!className.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BusYellow
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "GO TO",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BusYellowDarkInk.copy(alpha = 0.78f)
+                            )
+                            Text(
+                                text = className,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = BusYellowDarkInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!note.isNullOrBlank() || !lastTopic.isNullOrBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (!note.isNullOrBlank()) {
+                        Text(
+                            text = "Note: $note",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    if (!lastTopic.isNullOrBlank()) {
+                        Text(
+                            text = "Last topic: $lastTopic",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatRelativeMinutes(mins: Int): String = when {
+    mins <= 0 -> "Starting now"
+    mins < 60 -> "In $mins min"
+    else -> {
+        val h = mins / 60
+        val m = mins % 60
+        if (m == 0) "In ${h}h" else "In ${h}h ${m}m"
     }
 }
 

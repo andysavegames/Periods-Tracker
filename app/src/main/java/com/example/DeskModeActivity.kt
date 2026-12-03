@@ -295,32 +295,95 @@ private fun DeskModeScreen(
             }
         }
 
-        // Bottom Up Next strip
+        // Bottom Up Next wayfinding banner
         live.upNext?.let { next ->
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.White.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.14f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
             ) {
-                val summary = if (next.parsedPeriod != null && !next.parsedPeriod.isFree) {
-                    "Up next: ${next.slotDisplayName} • ${next.parsedPeriod.raw} at ${next.startTimeFormatted}"
-                } else {
-                    val base = "Up next: ${next.slotDisplayName} at ${next.startTimeFormatted}"
-                    if (next.nextClassAfterSlot != null) {
-                        "$base  •  Next class: ${next.nextClassAfterSlot.parsed.raw} (${next.nextClassAfterSlot.startTimeFormatted})"
-                    } else {
-                        base
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = "NEXT • ${next.periodShortLabel}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Text(
+                                text = if (!next.isNonClassSlot && next.parsedPeriod != null) {
+                                    next.parsedPeriod.subject
+                                } else if (next.parsedPeriod?.isFree == true) {
+                                    "Free period"
+                                } else {
+                                    next.slotDisplayName
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val cls = next.parsedPeriod?.className
+                            if (!next.isNonClassSlot && cls != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BusYellow
+                                ) {
+                                    Text(
+                                        text = "Class $cls",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BusYellowDarkInk,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = next.startTimeFormatted,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+
+                    if (next.isNonClassSlot && next.nextClassAfterSlot != null) {
+                        val nc = next.nextClassAfterSlot
+                        val clsText = nc.parsed.className?.let { " → Class $it" }.orEmpty()
+                        Text(
+                            text = "Next class: Per ${nc.periodShortLabel} • ${nc.parsed.subject}$clsText at ${nc.startTimeFormatted}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BusYellow
+                        )
                     }
                 }
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
             }
         }
     }

@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -149,6 +150,8 @@ private fun PeriodTimerAppShell(
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val showBackupNudge by viewModel.showBackupNudge.collectAsStateWithLifecycle()
     val lastImportResult by viewModel.lastImportResult.collectAsStateWithLifecycle()
+    val isScanningBellImage by viewModel.isScanningBellImage.collectAsStateWithLifecycle()
+    val pendingBellParse by viewModel.pendingBellParse.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -194,6 +197,15 @@ private fun PeriodTimerAppShell(
     ) { uri ->
         if (uri != null) {
             viewModel.restoreBackupFromUri(uri)
+        }
+    }
+
+    // Zero-permission Android Photo Picker for scanning bell notice images offline
+    val bellNoticePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.scanBellNoticeImage(uri)
         }
     }
 
@@ -302,6 +314,9 @@ private fun PeriodTimerAppShell(
                                 }
                             },
                             onOpenNotesAndTopic = viewModel::openCurrentPeriodEditor,
+                            onTapUpNextPeriod = { periodIdx ->
+                                viewModel.openPeriodEditor(now.toLocalDate(), periodIdx)
+                            },
                             onOpenWidgetView = onLaunchDeskMode,
                             onToggleMuteToday = viewModel::toggleMuteToday,
                             onCopyBackupFromNudge = { copyBackupAction(true) },
@@ -332,10 +347,21 @@ private fun PeriodTimerAppShell(
                         AppTab.SETTINGS -> SettingsScreen(
                             appData = appData,
                             lastImportResult = lastImportResult,
+                            isScanningBellImage = isScanningBellImage,
+                            pendingBellParse = pendingBellParse,
                             onUpdateSettings = viewModel::updateSettings,
                             onSaveBellSchedule = viewModel::saveBellSchedule,
                             onCreateBellScheduleCopy = viewModel::createBellScheduleCopy,
                             onDeleteBellSchedule = viewModel::deleteBellSchedule,
+                            onSetActiveBellSchedule = viewModel::setActiveBellSchedule,
+                            onScanBellNoticePhoto = {
+                                bellNoticePhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onParseBellNoticeText = viewModel::parseBellNoticeText,
+                            onApplyParsedBellSchedule = viewModel::applyParsedBellSchedule,
+                            onDismissPendingBellParse = viewModel::dismissPendingBellParse,
                             onAddHolidayRange = viewModel::addHolidayRange,
                             onRemoveHolidayRange = viewModel::removeHolidayRange,
                             onPickSpreadsheetFile = {

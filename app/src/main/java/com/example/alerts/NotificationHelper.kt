@@ -142,58 +142,95 @@ object NotificationHelper {
         ensureChannels(context)
 
         val live = ScheduleEngine.evaluateLiveState(data, now)
-        val mutedTag = if (live.isMutedToday) " • Muted today" else ""
+        val mutedTag = if (live.isMutedToday) " (Muted)" else ""
 
         val title: String
         val subtitle: String
+        val inboxLines = mutableListOf<String>()
         var chronometerTargetMs: Long? = null
+
+        val upNext = live.upNext
+        val upNextCompactLine: String? = upNext?.let { next ->
+            if (!next.isNonClassSlot && next.parsedPeriod != null) {
+                val cls = next.parsedPeriod.className?.let { " → Class $it" }.orEmpty()
+                "NEXT: Per ${next.periodShortLabel} • ${next.parsedPeriod.subject}$cls (${next.startTimeFormatted})"
+            } else {
+                val breakText = if (next.parsedPeriod?.isFree == true) "Free (Per ${next.periodShortLabel})" else next.slotDisplayName
+                val nc = next.nextClassAfterSlot
+                if (nc != null) {
+                    val cls = nc.parsed.className?.let { " → $it" }.orEmpty()
+                    "NEXT: $breakText (${next.startTimeFormatted}) • Class: Per ${nc.periodShortLabel} ${nc.parsed.subject}$cls (${nc.startTimeFormatted})"
+                } else {
+                    "NEXT: $breakText at ${next.startTimeFormatted}"
+                }
+            }
+        }
 
         when (val phase = live.phase) {
             is LiveSchedulePhase.NoSchool -> {
                 title = "No school today$mutedTag"
                 subtitle = phase.nextSchoolDay?.formattedSummary ?: "Enjoy your day off"
+                inboxLines.add("Status: ${phase.reason ?: "Holiday"}")
+                phase.nextSchoolDay?.let { inboxLines.add("Next school day: ${it.formattedSummary}") }
             }
             is LiveSchedulePhase.BeforeSchool -> {
                 title = "School starts soon$mutedTag"
-                val firstText = phase.firstSlotParsed?.takeIf { !it.isFree }?.raw ?: phase.firstSlotLabel
-                subtitle = "First up: $firstText at ${ScheduleEngine.formatMinutesClock(phase.firstSlot.s, data.h24)}"
+                subtitle = upNextCompactLine ?: "First up: ${phase.firstSlotLabel} at ${ScheduleEngine.formatMinutesClock(phase.firstSlot.s, data.h24)}"
                 chronometerTargetMs = phase.targetMillis
+                inboxLines.add("Starts at: ${ScheduleEngine.formatMinutesClock(phase.firstSlot.s, data.h24)}")
             }
             is LiveSchedulePhase.InSlot -> {
                 chronometerTargetMs = phase.targetMillis
+                val range = "${ScheduleEngine.formatMinutesClock(phase.slot.s, data.h24)} – ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
+                val perBadge = ScheduleEngine.slotShortBadge(phase.slot)
                 title = if (phase.isActiveClass) {
-                    val cls = phase.parsedPeriod?.className?.let { " • Class $it" }.orEmpty()
-                    "${phase.parsedPeriod?.subject ?: phase.slotDisplayName}$cls$mutedTag"
+                    val cls = phase.parsedPeriod?.className?.let { " → Class $it" }.orEmpty()
+                    "NOW: Per $perBadge • ${phase.parsedPeriod?.subject ?: phase.slotDisplayName}$cls$mutedTag"
                 } else if (phase.parsedPeriod?.isFree == true) {
-                    "Free period (${phase.slotDisplayName})$mutedTag"
+                    "NOW: Free period (Per $perBadge)$mutedTag"
                 } else {
-                    "${phase.slotDisplayName}$mutedTag"
+                    "NOW: ${phase.slotDisplayName}$mutedTag"
                 }
-                val parts = mutableListOf<String>()
-                live.upNext?.let { next ->
-                    val nextDesc = if (next.parsedPeriod != null && !next.parsedPeriod.isFree) {
-                        next.parsedPeriod.raw
-                    } else {
-                        next.slotDisplayName
-                    }
-                    parts.add("Next: $nextDesc (${next.startTimeFormatted})")
-                    if (next.isNonClassSlot && next.nextClassAfterSlot != null) {
-                        parts.add("Next class: ${next.nextClassAfterSlot.parsed.raw} (${next.nextClassAfterSlot.startTimeFormatted})")
-                    }
+
+                subtitle = upNextCompactLine ?: "Last slot of the day • Ends ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
+
+                val nowDetail = if (phase.isActiveClass) {
+                    val cls = phase.parsedPeriod?.className?.let { " (Class $it)" }.orEmpty()
+                    "Now: ${phase.slotDisplayName} • ${phase.parsedPeriod?.subject}$cls • $range"
+                } else if (phase.parsedPeriod?.isFree == true) {
+                    "Now: ${phase.slotDisplayName} • Free period • $range"
+                } else {
+                    "Now: ${phase.slotDisplayName} • $range"
                 }
-                phase.note?.let { parts.add("Note: $it") }
-                subtitle = parts.joinToString(" • ").ifEmpty {
-                    "${ScheduleEngine.formatMinutesClock(phase.slot.s, data.h24)} – ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
-                }
+                inboxLines.add(nowDetail)
+                phase.note?.let { inboxLines.add("Note: $it") }
+                phase.lastTopic?.let { inboxLines.add("Last topic: ${it.t} (${it.d})") }
             }
             is LiveSchedulePhase.BetweenSlots -> {
                 chronometerTargetMs = phase.targetMillis
-                title = "Break$mutedTag"
-                subtitle = "Next: ${ScheduleEngine.slotDisplayName(phase.nextSlot)} at ${ScheduleEngine.formatMinutesClock(phase.nextSlot.s, data.h24)}"
+                title = "NOW: Break$mutedTag"
+                subtitle = upNextCompactLine ?: "Next: ${ScheduleEngine.slotDisplayName(phase.nextSlot)}"
+                inboxLines.add("Break until ${ScheduleEngine.formatMinutesClock(phase.nextSlot.s, data.h24)}")
             }
             is LiveSchedulePhase.SchoolOver -> {
                 title = "School over$mutedTag"
                 subtitle = phase.nextSchoolDay?.formattedSummary ?: "Done for the day"
+                phase.nextSchoolDay?.let { inboxLines.add("Next school day: ${it.formattedSummary}") }
+            }
+        }
+
+        // Add structured Up Next & Next Class lines for expanded lock-screen view
+        upNext?.let { next ->
+            if (!next.isNonClassSlot && next.parsedPeriod != null) {
+                val cls = next.parsedPeriod.className?.let { " → Class $it" }.orEmpty()
+                inboxLines.add("Up Next: ${next.slotDisplayName} • ${next.parsedPeriod.subject}$cls at ${next.startTimeFormatted}")
+            } else {
+                val breakName = if (next.parsedPeriod?.isFree == true) "${next.slotDisplayName} (Free)" else next.slotDisplayName
+                inboxLines.add("Up Next: $breakName at ${next.startTimeFormatted}")
+                next.nextClassAfterSlot?.let { nc ->
+                    val cls = nc.parsed.className?.let { " → Class $it" }.orEmpty()
+                    inboxLines.add("Next Class: ${nc.slotDisplayName} • ${nc.parsed.subject}$cls at ${nc.startTimeFormatted}")
+                }
             }
         }
 
@@ -244,11 +281,18 @@ object NotificationHelper {
         )
         val muteLabel = if (live.isMutedToday) "Unmute today" else "Mute today"
 
+        val inboxStyle = NotificationCompat.InboxStyle().setBigContentTitle(title)
+        inboxLines.forEach { line -> inboxStyle.addLine(line) }
+        val activeSchedule = ScheduleEngine.effectiveScheduleNameForDate(data, now.toLocalDate())
+        if (activeSchedule != null) {
+            inboxStyle.setSummaryText(activeSchedule)
+        }
+
         val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING_STATUS)
             .setSmallIcon(R.drawable.ic_bell_notification)
             .setContentTitle(title)
             .setContentText(subtitle)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
+            .setStyle(inboxStyle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

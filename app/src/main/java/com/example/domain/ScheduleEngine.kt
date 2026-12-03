@@ -33,8 +33,12 @@ data class NextSchoolDayClass(
 data class UpNextInfo(
     val slot: BellSlot,
     val slotDisplayName: String,
+    val periodShortLabel: String,
     val parsedPeriod: ParsedPeriod?,
     val startTimeFormatted: String,
+    val endTimeFormatted: String,
+    val durationMinutes: Int,
+    val minutesUntilStart: Int,
     val isNonClassSlot: Boolean,
     val note: String? = null,
     val lastTopic: TopicEntry? = null,
@@ -43,8 +47,11 @@ data class UpNextInfo(
 
 data class NextClassPointer(
     val slot: BellSlot,
+    val slotDisplayName: String,
+    val periodShortLabel: String,
     val parsed: ParsedPeriod,
-    val startTimeFormatted: String
+    val startTimeFormatted: String,
+    val minutesUntilStart: Int
 )
 
 enum class HeroStyle {
@@ -194,9 +201,18 @@ object ScheduleEngine {
         return range?.n?.ifBlank { "Holiday" }
     }
 
-    fun effectiveScheduleNameForDate(data: AppData, date: LocalDate): String? {
+    fun effectiveActiveProfileName(data: AppData): String? {
+        val active = data.activeProfile ?: return null
+        return if (data.prof.containsKey(active)) active else null
+    }
+
+    fun dateOverrideScheduleName(data: AppData, date: LocalDate): String? {
         val assigned = data.sched[isoDate(date)] ?: return null
         return if (data.prof.containsKey(assigned)) assigned else null
+    }
+
+    fun effectiveScheduleNameForDate(data: AppData, date: LocalDate): String? {
+        return dateOverrideScheduleName(data, date) ?: effectiveActiveProfileName(data)
     }
 
     fun effectiveBellsForDate(data: AppData, date: LocalDate): List<BellSlot> {
@@ -250,6 +266,16 @@ object ScheduleEngine {
         SlotType.ASSEMBLY -> slot.n.ifBlank { "Morning assembly" }
         SlotType.READING -> slot.n.ifBlank { "Reading time" }
         else -> slot.n
+    }
+
+    fun slotShortBadge(slot: BellSlot): String = when (slot.t) {
+        SlotType.PERIOD -> slot.n.removePrefix("Period").removePrefix("period").trim().ifEmpty {
+            slot.k?.let { "${it + 1}" } ?: "P"
+        }
+        SlotType.RECESS -> "BREAK"
+        SlotType.ASSEMBLY -> "ASM"
+        SlotType.READING -> "READ"
+        else -> slot.n.take(4).uppercase(Locale.ROOT)
     }
 
     fun formatMinutesClock(minutes: Int, use24h: Boolean): String {
@@ -377,7 +403,8 @@ object ScheduleEngine {
         data: AppData,
         date: LocalDate,
         bells: List<BellSlot>,
-        nextIndex: Int
+        nextIndex: Int,
+        nowSeconds: Long
     ): UpNextInfo? {
         if (nextIndex !in bells.indices) return null
         val slot = bells[nextIndex]
@@ -389,6 +416,7 @@ object ScheduleEngine {
         val isNonClass = slot.t != SlotType.PERIOD || parsed == null || parsed.isFree
         val note = if (slot.t == SlotType.PERIOD && slot.k != null) periodNote(data, date, slot.k) else null
         val topic = if (parsed != null && !parsed.isFree) latestTopic(data, parsed.raw) else null
+        val minsUntil = (((slot.s * 60L - nowSeconds) + 59L) / 60L).toInt().coerceAtLeast(0)
 
         var nextClassPointer: NextClassPointer? = null
         if (isNonClass) {
@@ -397,10 +425,14 @@ object ScheduleEngine {
                 if (s.t == SlotType.PERIOD && s.k != null) {
                     val raw = effectivePeriodText(data, date, s.k)
                     if (raw.isNotBlank()) {
+                        val classMinsUntil = (((s.s * 60L - nowSeconds) + 59L) / 60L).toInt().coerceAtLeast(0)
                         nextClassPointer = NextClassPointer(
                             slot = s,
+                            slotDisplayName = slotDisplayName(s),
+                            periodShortLabel = slotShortBadge(s),
                             parsed = parsePeriodText(raw),
-                            startTimeFormatted = formatMinutesClock(s.s, data.h24)
+                            startTimeFormatted = formatMinutesClock(s.s, data.h24),
+                            minutesUntilStart = classMinsUntil
                         )
                         break
                     }
@@ -411,8 +443,12 @@ object ScheduleEngine {
         return UpNextInfo(
             slot = slot,
             slotDisplayName = slotDisplayName(slot),
+            periodShortLabel = slotShortBadge(slot),
             parsedPeriod = parsed,
             startTimeFormatted = formatMinutesClock(slot.s, data.h24),
+            endTimeFormatted = formatMinutesClock(slot.e, data.h24),
+            durationMinutes = (slot.e - slot.s).coerceAtLeast(1),
+            minutesUntilStart = minsUntil,
             isNonClassSlot = isNonClass,
             note = note,
             lastTopic = topic,
@@ -479,7 +515,7 @@ object ScheduleEngine {
             } else {
                 null
             }
-            val upNext = buildUpNext(data, today, bells, 0)
+            val upNext = buildUpNext(data, today, bells, 0, nowSeconds)
             return LiveScheduleState(
                 now = now,
                 phase = LiveSchedulePhase.BeforeSchool(
@@ -515,7 +551,7 @@ object ScheduleEngine {
                 val note = if (slot.t == SlotType.PERIOD && slot.k != null) periodNote(data, today, slot.k) else null
                 val topic = if (parsed != null && !parsed.isFree) latestTopic(data, parsed.raw) else null
                 val isClass = slot.t == SlotType.PERIOD && parsed != null && !parsed.isFree
-                val upNext = buildUpNext(data, today, bells, i + 1)
+                val upNext = buildUpNext(data, today, bells, i + 1, nowSeconds)
 
                 return LiveScheduleState(
                     now = now,
@@ -544,7 +580,7 @@ object ScheduleEngine {
             val nextSlot = bells[nextSlotIndex]
             val rem = (nextSlot.s * 60L - nowSeconds).coerceAtLeast(0L)
             val targetMs = toEpochMillis(today, nextSlot.s, zone)
-            val upNext = buildUpNext(data, today, bells, nextSlotIndex)
+            val upNext = buildUpNext(data, today, bells, nextSlotIndex, nowSeconds)
             return LiveScheduleState(
                 now = now,
                 phase = LiveSchedulePhase.BetweenSlots(
@@ -640,13 +676,18 @@ object ScheduleEngine {
                     val warnMin = slot.e - data.lead
                     val warnMs = toEpochMillis(date, warnMin, zone)
                     if (warnMs > nowMs && warnMs < endMs) {
-                        val upNext = buildUpNext(data, date, bells, idx + 1)
+                        val upNext = buildUpNext(data, date, bells, idx + 1, warnMin * 60L)
                         val nextSummary = when {
-                            upNext == null -> "School over after this"
-                            upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree ->
-                                "Next: ${upNext.slotDisplayName} ${upNext.parsedPeriod.raw} at ${upNext.startTimeFormatted}"
-                            upNext.nextClassAfterSlot != null ->
-                                "Next: ${upNext.slotDisplayName} • Next class: ${upNext.nextClassAfterSlot.parsed.raw} at ${upNext.nextClassAfterSlot.startTimeFormatted}"
+                            upNext == null -> "School over after this period"
+                            upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree -> {
+                                val cls = upNext.parsedPeriod.className?.let { " → Class $it" }.orEmpty()
+                                "GO TO: ${upNext.slotDisplayName} • ${upNext.parsedPeriod.subject}$cls (${upNext.startTimeFormatted})"
+                            }
+                            upNext.nextClassAfterSlot != null -> {
+                                val nc = upNext.nextClassAfterSlot
+                                val cls = nc.parsed.className?.let { " → Class $it" }.orEmpty()
+                                "Next: ${upNext.slotDisplayName} (${upNext.startTimeFormatted}) | Next class: ${nc.slotDisplayName} • ${nc.parsed.subject}$cls (${nc.startTimeFormatted})"
+                            }
                             else -> "Next: ${upNext.slotDisplayName} at ${upNext.startTimeFormatted}"
                         }
                         events.add(

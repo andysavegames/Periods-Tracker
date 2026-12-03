@@ -2,35 +2,48 @@ package com.example.ui.components
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,25 +56,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.domain.BellNoticeParseResult
+import com.example.domain.BellNoticeParser
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.model.BellSlot
+import com.example.ui.theme.BusYellow
+import com.example.ui.theme.BusYellowDarkInk
+import com.example.ui.theme.NavyHero
 import com.example.ui.theme.TabularClockStyle
 import java.time.LocalDate
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BellScheduleEditorCard(
     appData: AppData,
+    isScanningImage: Boolean,
     onSaveSchedule: (scheduleName: String?, slots: List<BellSlot>) -> Unit,
     onCreateScheduleCopy: (newName: String, sourceSlots: List<BellSlot>) -> Unit,
     onDeleteSchedule: (name: String) -> Unit,
+    onSetActiveSchedule: (scheduleName: String?) -> Unit,
+    onScanNoticePhoto: () -> Unit,
+    onPasteTimingText: (String) -> Unit,
     onValidationError: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedScheduleName by remember(appData.prof.keys) { mutableStateOf<String?>(null) }
+    val activeGlobalName = ScheduleEngine.effectiveActiveProfileName(appData)
+    var selectedScheduleName by remember(appData.prof.keys, activeGlobalName) {
+        mutableStateOf(activeGlobalName)
+    }
     if (selectedScheduleName != null && !appData.prof.containsKey(selectedScheduleName)) {
-        selectedScheduleName = null
+        selectedScheduleName = activeGlobalName
     }
 
     val activeSlots = remember(appData, selectedScheduleName) {
@@ -72,10 +99,19 @@ fun BellScheduleEditorCard(
         }
     }
 
-    var dropdownExpanded by remember { mutableStateOf(false) }
+    var autoChain by remember { mutableStateOf(true) }
     var showCreateCopyDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showPasteDialog by remember { mutableStateOf(false) }
+    var showShiftDialog by remember { mutableStateOf(false) }
+    var durationEditIndex by remember { mutableStateOf<Int?>(null) }
     var newScheduleNameInput by remember { mutableStateOf("") }
+
+    val baseStartLabel = remember(appData.bells, appData.h24) {
+        val first = appData.bells.minByOrNull { it.s }
+        if (first != null) "Default (${ScheduleEngine.formatMinutesClock(first.s, appData.h24)})" else "Default"
+    }
+    val isViewingActive = selectedScheduleName == activeGlobalName
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -87,49 +123,107 @@ fun BellScheduleEditorCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Bell time editor",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Bell time editor",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = BusYellow
+                ) {
+                    Text(
+                        text = "Active: ${activeGlobalName ?: "Default"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = BusYellowDarkInk,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
 
-            // Schedule picker & Create / Delete controls
+            // 1. Preset Switcher Chips (one-tap view + activate for all days)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Saved schedules",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    PresetScheduleChip(
+                        label = baseStartLabel,
+                        selected = selectedScheduleName == null,
+                        isActiveGlobal = activeGlobalName == null,
+                        testTag = "bell_preset_default",
+                        onClick = { selectedScheduleName = null }
+                    )
+                    appData.prof.keys.sorted().forEach { name ->
+                        PresetScheduleChip(
+                            label = name,
+                            selected = selectedScheduleName == name,
+                            isActiveGlobal = activeGlobalName == name,
+                            testTag = "bell_preset_${name.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                            onClick = { selectedScheduleName = name }
+                        )
+                    }
+                }
+            }
+
+            // One-tap activate / copy / delete bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { dropdownExpanded = true },
+                if (!isViewingActive) {
+                    Button(
+                        onClick = { onSetActiveSchedule(selectedScheduleName) },
                         shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BusYellow,
+                            contentColor = BusYellowDarkInk
+                        ),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bell_editor_schedule_selector")
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("bell_activate_for_all_days_button")
                     ) {
-                        Text(selectedScheduleName ?: "Default")
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Select bell schedule")
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Use for all days", fontWeight = FontWeight.Bold)
                     }
-                    DropdownMenu(
-                        expanded = dropdownExpanded,
-                        onDismissRequest = { dropdownExpanded = false }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Default") },
-                            onClick = {
-                                selectedScheduleName = null
-                                dropdownExpanded = false
-                            }
-                        )
-                        appData.prof.keys.sorted().forEach { name ->
-                            DropdownMenuItem(
-                                text = { Text(name) },
-                                onClick = {
-                                    selectedScheduleName = name
-                                    dropdownExpanded = false
-                                }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Active for all school days",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
                     }
@@ -141,7 +235,9 @@ fun BellScheduleEditorCard(
                         showCreateCopyDialog = true
                     },
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("bell_editor_create_copy_button")
+                    modifier = Modifier
+                        .height(44.dp)
+                        .testTag("bell_editor_create_copy_button")
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -152,7 +248,9 @@ fun BellScheduleEditorCard(
                     OutlinedButton(
                         onClick = { showDeleteConfirm = true },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("bell_editor_delete_schedule_button")
+                        modifier = Modifier
+                            .height(44.dp)
+                            .testTag("bell_editor_delete_schedule_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
@@ -164,10 +262,121 @@ fun BellScheduleEditorCard(
                 }
             }
 
+            // 2. Fast Timing Update Toolbar: Scan photo (Offline OCR), Paste text, Shift start
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Quick update tools (100% offline)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = onScanNoticePhoto,
+                            enabled = !isScanningImage,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NavyHero,
+                                contentColor = androidx.compose.ui.graphics.Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("bell_scan_photo_button")
+                        ) {
+                            if (isScanningImage) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = BusYellow,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.DocumentScanner,
+                                    contentDescription = null,
+                                    tint = BusYellow,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isScanningImage) "Scanning" else "Scan photo",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showPasteDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("bell_paste_text_button")
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Paste", style = MaterialTheme.typography.labelMedium)
+                        }
+
+                        OutlinedButton(
+                            onClick = { showShiftDialog = true },
+                            enabled = activeSlots.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("bell_shift_start_button")
+                        ) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Shift", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    // Auto-chain toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-chain following slots",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Tap a duration chip (e.g. 35m) or time to ripple later bells automatically",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoChain,
+                            onCheckedChange = { autoChain = it },
+                            modifier = Modifier.testTag("bell_auto_chain_switch")
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider()
 
-            // Slot rows with Start / End time pickers
+            // 3. Slot rows with Start / End time pickers + Duration chip
             activeSlots.forEachIndexed { index, slot ->
+                val durMin = (slot.e - slot.s).coerceAtLeast(1)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -182,7 +391,7 @@ fun BellScheduleEditorCard(
                     )
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -191,12 +400,17 @@ fun BellScheduleEditorCard(
                                     context,
                                     { _, hour, min ->
                                         val newStart = hour * 60 + min
-                                        if (newStart >= slot.e) {
-                                            onValidationError("Start time must be earlier than end time.")
-                                        } else {
-                                            val updated = activeSlots.toMutableList()
-                                            updated[index] = slot.copy(s = newStart)
+                                        val targetEnd = if (autoChain) newStart + durMin else slot.e
+                                        BellNoticeParser.updateSlotTimes(
+                                            slots = activeSlots,
+                                            index = index,
+                                            newStart = newStart,
+                                            newEnd = targetEnd,
+                                            autoChain = autoChain
+                                        ).onSuccess { updated ->
                                             onSaveSchedule(selectedScheduleName, updated)
+                                        }.onFailure { err ->
+                                            onValidationError(err.message ?: "Invalid start time.")
                                         }
                                     },
                                     slot.s / 60,
@@ -212,7 +426,7 @@ fun BellScheduleEditorCard(
                                 text = ScheduleEngine.formatMinutesClock(slot.s, appData.h24),
                                 style = TabularClockStyle,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                             )
                         }
 
@@ -224,12 +438,16 @@ fun BellScheduleEditorCard(
                                     context,
                                     { _, hour, min ->
                                         val newEnd = hour * 60 + min
-                                        if (newEnd <= slot.s) {
-                                            onValidationError("End time must be after start time.")
-                                        } else {
-                                            val updated = activeSlots.toMutableList()
-                                            updated[index] = slot.copy(e = newEnd)
+                                        BellNoticeParser.updateSlotTimes(
+                                            slots = activeSlots,
+                                            index = index,
+                                            newStart = slot.s,
+                                            newEnd = newEnd,
+                                            autoChain = autoChain
+                                        ).onSuccess { updated ->
                                             onSaveSchedule(selectedScheduleName, updated)
+                                        }.onFailure { err ->
+                                            onValidationError(err.message ?: "End time must be after start time.")
                                         }
                                     },
                                     slot.e / 60,
@@ -245,7 +463,22 @@ fun BellScheduleEditorCard(
                                 text = ScheduleEngine.formatMinutesClock(slot.e, appData.h24),
                                 style = TabularClockStyle,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+
+                        Surface(
+                            onClick = { durationEditIndex = index },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.testTag("bell_duration_${index}")
+                        ) {
+                            Text(
+                                text = "${durMin}m",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp)
                             )
                         }
                     }
@@ -254,13 +487,76 @@ fun BellScheduleEditorCard(
         }
     }
 
+    // Duration quick-picker dialog
+    durationEditIndex?.let { idx ->
+        val slot = activeSlots.getOrNull(idx)
+        if (slot != null) {
+            SlotDurationDialog(
+                slotName = ScheduleEngine.slotDisplayName(slot),
+                currentDuration = (slot.e - slot.s).coerceAtLeast(1),
+                autoChain = autoChain,
+                onDismiss = { durationEditIndex = null },
+                onApplyDuration = { minutes ->
+                    BellNoticeParser.updateSlotDuration(activeSlots, idx, minutes, autoChain)
+                        .onSuccess { updated ->
+                            onSaveSchedule(selectedScheduleName, updated)
+                            durationEditIndex = null
+                        }
+                        .onFailure { err ->
+                            onValidationError(err.message ?: "Invalid duration.")
+                        }
+                }
+            )
+        }
+    }
+
+    // Shift entire schedule dialog
+    if (showShiftDialog && activeSlots.isNotEmpty()) {
+        ShiftBellScheduleDialog(
+            firstSlot = activeSlots.first(),
+            use24h = appData.h24,
+            onDismiss = { showShiftDialog = false },
+            onShiftDelta = { deltaMin ->
+                BellNoticeParser.shiftAllSlots(activeSlots, deltaMin)
+                    .onSuccess { updated ->
+                        onSaveSchedule(selectedScheduleName, updated)
+                        showShiftDialog = false
+                    }
+                    .onFailure { err ->
+                        onValidationError(err.message ?: "Could not shift schedule.")
+                    }
+            },
+            onPickNewFirstStart = { newFirstStartMin ->
+                BellNoticeParser.shiftToFirstStart(activeSlots, newFirstStartMin)
+                    .onSuccess { updated ->
+                        onSaveSchedule(selectedScheduleName, updated)
+                        showShiftDialog = false
+                    }
+                    .onFailure { err ->
+                        onValidationError(err.message ?: "Could not shift schedule.")
+                    }
+            }
+        )
+    }
+
+    // Paste notice text dialog
+    if (showPasteDialog) {
+        PasteBellTimingsDialog(
+            onDismiss = { showPasteDialog = false },
+            onParse = { raw ->
+                showPasteDialog = false
+                onPasteTimingText(raw)
+            }
+        )
+    }
+
     if (showCreateCopyDialog) {
         AlertDialog(
             onDismissRequest = { showCreateCopyDialog = false },
             title = { Text("Create bell schedule") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Creates a copy of the currently selected bell times that you can assign to any date on the Day tab.")
+                    Text("Creates a copy of the currently selected bell times. You can activate it for all days or assign it to a single date.")
                     OutlinedTextField(
                         value = newScheduleNameInput,
                         onValueChange = { newScheduleNameInput = it },
@@ -299,7 +595,7 @@ fun BellScheduleEditorCard(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete \"$targetName\"?") },
-            text = { Text("Any dates assigned to \"$targetName\" will revert to the Default bell schedule.") },
+            text = { Text("Any dates or global default assigned to \"$targetName\" will revert to the Default bell schedule.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -318,6 +614,339 @@ fun BellScheduleEditorCard(
             }
         )
     }
+}
+
+@Composable
+private fun PresetScheduleChip(
+    label: String,
+    selected: Boolean,
+    isActiveGlobal: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        leadingIcon = if (isActiveGlobal) {
+            {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Active schedule",
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else null,
+        label = {
+            Text(
+                text = label,
+                fontWeight = if (isActiveGlobal || selected) FontWeight.Bold else FontWeight.Medium
+            )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = if (isActiveGlobal) BusYellow else MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = if (isActiveGlobal) BusYellowDarkInk else MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedLeadingIconColor = if (isActiveGlobal) BusYellowDarkInk else MaterialTheme.colorScheme.onPrimaryContainer
+        ),
+        border = if (isActiveGlobal && !selected) {
+            BorderStroke(1.5.dp, BusYellow)
+        } else {
+            FilterChipDefaults.filterChipBorder(enabled = true, selected = selected)
+        },
+        modifier = Modifier.testTag(testTag)
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SlotDurationDialog(
+    slotName: String,
+    currentDuration: Int,
+    autoChain: Boolean,
+    onDismiss: () -> Unit,
+    onApplyDuration: (Int) -> Unit
+) {
+    var customText by remember { mutableStateOf(currentDuration.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Duration • $slotName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (autoChain) {
+                        "Pick a duration — all following slots will cascade automatically."
+                    } else {
+                        "Pick a duration for this slot only."
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(15, 20, 25, 30, 35, 40, 45, 50).forEach { mins ->
+                        FilterChip(
+                            selected = currentDuration == mins,
+                            onClick = { onApplyDuration(mins) },
+                            label = { Text("${mins}m") },
+                            modifier = Modifier.testTag("duration_quick_$mins")
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { input -> customText = input.filter { it.isDigit() } },
+                    label = { Text("Custom minutes (5–240)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parsed = customText.toIntOrNull()
+                    if (parsed != null) onApplyDuration(parsed)
+                }
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShiftBellScheduleDialog(
+    firstSlot: BellSlot,
+    use24h: Boolean,
+    onDismiss: () -> Unit,
+    onShiftDelta: (Int) -> Unit,
+    onPickNewFirstStart: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val firstName = ScheduleEngine.slotDisplayName(firstSlot)
+    val firstClock = ScheduleEngine.formatMinutesClock(firstSlot.s, use24h)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Shift entire schedule") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Move every slot together while keeping each period's length unchanged.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = {
+                        TimePickerDialog(
+                            context,
+                            { _, hour, min ->
+                                onPickNewFirstStart(hour * 60 + min)
+                            },
+                            firstSlot.s / 60,
+                            firstSlot.s % 60,
+                            use24h
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BusYellow,
+                        contentColor = BusYellowDarkInk
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shift_pick_first_start_button")
+                ) {
+                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Set $firstName start (now $firstClock)", fontWeight = FontWeight.Bold)
+                }
+
+                Text(
+                    text = "Or shift by offset",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(-60 to "-1 hr", -30 to "-30 min", 30 to "+30 min", 60 to "+1 hr", 120 to "+2 hr").forEach { (delta, label) ->
+                        OutlinedButton(
+                            onClick = { onShiftDelta(delta) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("shift_delta_$delta")
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+fun PasteBellTimingsDialog(
+    onDismiss: () -> Unit,
+    onParse: (String) -> Unit
+) {
+    var pastedText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Paste bell timings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Paste timings from a WhatsApp message or circular (e.g., \"I 10:00 AM TO 10:40 AM\").",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = pastedText,
+                    onValueChange = { pastedText = it },
+                    label = { Text("Bell timings text") },
+                    placeholder = {
+                        Text("MORNING ASSEMBLY: 09:40 AM TO 10:00 AM\nI 10:00 AM TO 10:40 AM\n...")
+                    },
+                    minLines = 5,
+                    maxLines = 8,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("paste_bell_timings_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onParse(pastedText) },
+                enabled = pastedText.isNotBlank(),
+                modifier = Modifier.testTag("paste_bell_timings_parse_button")
+            ) {
+                Text("Parse timings")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun ParsedBellReviewDialog(
+    result: BellNoticeParseResult,
+    use24h: Boolean,
+    onDismiss: () -> Unit,
+    onSaveAndActivate: (presetName: String, slots: List<BellSlot>) -> Unit,
+    onSavePresetOnly: (presetName: String, slots: List<BellSlot>) -> Unit
+) {
+    var presetName by remember(result) { mutableStateOf(result.suggestedPresetName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Review detected timings (${result.slots.size} slots)") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it },
+                    label = { Text("Preset name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("parsed_preset_name_input")
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        result.slots.forEach { slot ->
+                            val dur = (slot.e - slot.s).coerceAtLeast(1)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = ScheduleEngine.slotDisplayName(slot),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${ScheduleEngine.formatMinutesClock(slot.s, use24h)} – ${ScheduleEngine.formatMinutesClock(slot.e, use24h)} (${dur}m)",
+                                    style = TabularClockStyle,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (result.warnings.isNotEmpty()) {
+                    Text(
+                        text = result.warnings.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.End
+            ) {
+                Button(
+                    onClick = {
+                        val name = presetName.trim().ifEmpty { result.suggestedPresetName }
+                        onSaveAndActivate(name, result.slots)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BusYellow,
+                        contentColor = BusYellowDarkInk
+                    ),
+                    modifier = Modifier.testTag("parsed_save_and_activate_button")
+                ) {
+                    Text("Save & use for all days", fontWeight = FontWeight.Bold)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            val name = presetName.trim().ifEmpty { result.suggestedPresetName }
+                            onSavePresetOnly(name, result.slots)
+                        },
+                        modifier = Modifier.testTag("parsed_save_preset_only_button")
+                    ) {
+                        Text("Save preset only")
+                    }
+                }
+            }
+        },
+        dismissButton = {}
+    )
 }
 
 @Composable

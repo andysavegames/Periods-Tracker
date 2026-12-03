@@ -1,7 +1,9 @@
 package com.example
 
+import com.example.domain.BellNoticeParser
 import com.example.domain.HeroStyle
 import com.example.domain.LiveSchedulePhase
+import com.example.domain.OcrTextPiece
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
 import com.example.model.AppData
@@ -240,6 +242,118 @@ class PeriodTimerAcceptanceTest {
         assertEquals("COMPUTER 5A", fromMinimal!!.tt["1"]!![1])
         assertTrue(fromMinimal.ongoing)
         assertTrue(fromMinimal.deskLock)
+    }
+
+    @Test
+    fun check10_bellNoticeParser_parsesKvChirimiriTextAndScrambledOcrTable() {
+        val rawNotice = """
+            KENDRIYA VIDYALAYA SECL CHIRIMIRI
+            BELL TIMING(W.E.F. 2 DEC 2026)
+            TEACHER'S ARRIVAL : 09:20 AM
+            STUDENT'S ARRIVAL : 09:30 AM
+            MORNING ASSEMBLY : 09:40 AM TO 10:00 AM (20 min)
+            PERIOD   TIMING
+            I        10:00 AM TO 10:40 AM (40 min)
+            II       10:40 AM TO 11:20 AM (40 min)
+            III      11:20 AM TO 11:55 AM (35 min)
+            IV       11:55 AM TO 12:30 PM (35 min)
+            RECESS   12:30 PM TO 01:00 PM (30 min)
+            V        01:00 PM TO 01:35 PM (35 min)
+            VI       01:35 PM TO 02:10 PM (35 min)
+            VII      02:10 PM TO 02:45 PM (35 min)
+            VIII     02:45 PM TO 03:20 PM (35 min)
+            READING TIME: 03:20PM TO 03:40PM (20 min)
+        """.trimIndent()
+
+        val textResult = BellNoticeParser.parseRawText(rawNotice)
+        assertTrue(textResult.success)
+        assertEquals(11, textResult.slots.size)
+        assertEquals(9 * 60 + 40, textResult.slots.first().s)
+        assertEquals(15 * 60 + 40, textResult.slots.last().e)
+        assertTrue(textResult.suggestedPresetName.contains("2 Dec", ignoreCase = true))
+
+        // Simulate multi-column OCR fragments arriving out of order with OCR quirks ("l", "ll", "Vll", "Vlll")
+        val ocrPieces = listOf(
+            // Column 2 (start times) emitted before Column 1 (period labels)
+            OcrTextPiece("10:00 AM", left = 200, top = 200, bottom = 224),
+            OcrTextPiece("10:40 AM", left = 200, top = 240, bottom = 264),
+            OcrTextPiece("11:20 AM", left = 200, top = 280, bottom = 304),
+            OcrTextPiece("11:55 AM", left = 200, top = 320, bottom = 344),
+            OcrTextPiece("12:30 PM", left = 200, top = 360, bottom = 384),
+            OcrTextPiece("02:10 PM", left = 200, top = 480, bottom = 504),
+            OcrTextPiece("02:45 PM", left = 200, top = 520, bottom = 544),
+            // Column 1 (labels with OCR typos)
+            OcrTextPiece("l", left = 30, top = 201, bottom = 223),
+            OcrTextPiece("ll", left = 30, top = 241, bottom = 263),
+            OcrTextPiece("III", left = 30, top = 281, bottom = 303),
+            OcrTextPiece("IV", left = 30, top = 321, bottom = 343),
+            OcrTextPiece("RECESS", left = 20, top = 360, bottom = 384),
+            OcrTextPiece("Vll", left = 30, top = 480, bottom = 504),
+            OcrTextPiece("Vlll", left = 30, top = 520, bottom = 544),
+            // Column 3 (TO + end times)
+            OcrTextPiece("TO 10:40 AM (40 min)", left = 400, top = 200, bottom = 224),
+            OcrTextPiece("TO 11:20 AM (40 min)", left = 400, top = 240, bottom = 264),
+            OcrTextPiece("TO 11:55 AM (35 min)", left = 400, top = 280, bottom = 304),
+            OcrTextPiece("TO 12:30 PM (35 min)", left = 400, top = 320, bottom = 344),
+            OcrTextPiece("TO 01:00 PM (30 min)", left = 400, top = 360, bottom = 384),
+            OcrTextPiece("TO 02:45 PM (35 min)", left = 400, top = 480, bottom = 504),
+            OcrTextPiece("TO 03:20 PM (35 min)", left = 400, top = 520, bottom = 544)
+        )
+        val ocrResult = BellNoticeParser.parseOcrPieces(ocrPieces)
+        assertTrue(ocrResult.success)
+        assertEquals(7, ocrResult.slots.size)
+        assertEquals(0, ocrResult.slots[0].k)
+        assertEquals(1, ocrResult.slots[1].k)
+        assertEquals(6, ocrResult.slots[5].k)
+        assertEquals(7, ocrResult.slots[6].k)
+        assertEquals(15 * 60 + 20, ocrResult.slots[6].e)
+    }
+
+    @Test
+    fun check11_shiftAndAutoChain_activeWinterPreset_andClearNextClassAlerts() {
+        // Preloaded Winter (9:40 AM) preset exists in default data and matches Dec 2 notice
+        val winter = defaultData.prof[DefaultSeedData.WINTER_PRESET_NAME]
+        assertNotNull(winter)
+        assertEquals(11, winter!!.size)
+        assertEquals(9 * 60 + 40, winter.first().s)
+        assertEquals(15 * 60 + 40, winter.last().e)
+
+        // Activating Winter preset applies globally while date override still takes precedence
+        val examBells = defaultData.bells.map { if (it.k == 0) it.copy(e = 8 * 60 + 45) else it }
+        val activeWinterData = defaultData.copy(
+            activeProfile = DefaultSeedData.WINTER_PRESET_NAME,
+            prof = defaultData.prof + ("Exam day" to examBells),
+            sched = mapOf("2026-12-03" to "Exam day")
+        )
+        // Dec 2 uses global active Winter (Period I starts 10:00 AM = 600 min)
+        val dec2P1 = ScheduleEngine.effectiveBellsForDate(activeWinterData, LocalDate.of(2026, 12, 2)).first { it.k == 0 }
+        assertEquals(10 * 60, dec2P1.s)
+        // Dec 3 overrides with Exam day (Period I ends 8:45 AM = 525 min)
+        val dec3P1 = ScheduleEngine.effectiveBellsForDate(activeWinterData, LocalDate.of(2026, 12, 3)).first { it.k == 0 }
+        assertEquals(8 * 60 + 45, dec3P1.e)
+
+        // Shift first start from 7:30 AM to 9:40 AM (+130 min)
+        val shifted = BellNoticeParser.shiftToFirstStart(defaultData.bells, 9 * 60 + 40).getOrThrow()
+        assertEquals(9 * 60 + 40, shifted.first().s)
+        assertEquals(10 * 60 + 0, shifted[1].s) // Period I starts at 10:00 AM
+
+        // Auto-chain Period III duration from 40m -> 35m ripples Period IV and Recess smoothly
+        val chained = BellNoticeParser.updateSlotDuration(shifted, index = 3, durationMinutes = 35, autoChain = true).getOrThrow()
+        assertEquals(35, chained[3].e - chained[3].s)
+        assertEquals(chained[3].e, chained[4].s)
+        assertEquals(chained[4].e, chained[5].s)
+
+        // Pre-end warning alert clearly formats GO TO destination period and class
+        val alerts = ScheduleEngine.computeScheduledAlerts(
+            data = defaultData,
+            startDate = LocalDate.of(2026, 11, 30), // Monday
+            days = 1,
+            now = LocalDateTime.of(2026, 11, 30, 8, 20)
+        )
+        val p2Warning = alerts.firstOrNull { it.title.contains("Period II") && it.title.contains("5 min left") }
+        assertNotNull(p2Warning)
+        assertTrue(p2Warning!!.body.contains("GO TO: Period III"))
+        assertTrue(p2Warning.body.contains("Class 2B"))
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

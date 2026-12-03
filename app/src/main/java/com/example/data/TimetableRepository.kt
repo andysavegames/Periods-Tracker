@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -32,15 +33,41 @@ class TimetableRepository(private val context: Context) {
 
     val appDataFlow: Flow<AppData> = context.periodTimerDataStore.data.map { prefs ->
         val raw = prefs[KEY_APP_DATA]
-        if (raw.isNullOrBlank()) {
+        val base = if (raw.isNullOrBlank()) {
             DefaultSeedData.createDefaultAppData()
         } else {
             runCatching { adapter.fromJson(raw) }.getOrNull()
                 ?: DefaultSeedData.createDefaultAppData()
         }
+        val winterSeeded = prefs[KEY_WINTER_PRESET_SEEDED] == true
+        if (!winterSeeded && !base.prof.containsKey(DefaultSeedData.WINTER_PRESET_NAME)) {
+            base.copy(prof = base.prof + (DefaultSeedData.WINTER_PRESET_NAME to DefaultSeedData.winterBells()))
+        } else {
+            base
+        }
     }
 
     suspend fun getSnapshot(): AppData = appDataFlow.first()
+
+    suspend fun ensureDefaultPresetsMigrated() {
+        context.periodTimerDataStore.edit { prefs ->
+            if (prefs[KEY_WINTER_PRESET_SEEDED] == true) return@edit
+            val raw = prefs[KEY_APP_DATA]
+            val current = if (raw.isNullOrBlank()) {
+                DefaultSeedData.createDefaultAppData()
+            } else {
+                runCatching { adapter.fromJson(raw) }.getOrNull()
+                    ?: DefaultSeedData.createDefaultAppData()
+            }
+            val updated = if (!current.prof.containsKey(DefaultSeedData.WINTER_PRESET_NAME)) {
+                current.copy(prof = current.prof + (DefaultSeedData.WINTER_PRESET_NAME to DefaultSeedData.winterBells()))
+            } else {
+                current
+            }
+            prefs[KEY_APP_DATA] = adapter.toJson(updated)
+            prefs[KEY_WINTER_PRESET_SEEDED] = true
+        }
+    }
 
     suspend fun updateData(transform: (AppData) -> AppData): AppData {
         var updated = DefaultSeedData.createDefaultAppData()
@@ -248,7 +275,34 @@ class TimetableRepository(private val context: Context) {
     suspend fun deleteBellSchedule(scheduleName: String): AppData = updateData { current ->
         val nextProf = current.prof - scheduleName
         val nextSched = current.sched.filterValues { it != scheduleName }
-        current.copy(prof = nextProf, sched = nextSched)
+        val nextActive = if (current.activeProfile == scheduleName) null else current.activeProfile
+        current.copy(prof = nextProf, sched = nextSched, activeProfile = nextActive)
+    }
+
+    suspend fun setActiveBellSchedule(scheduleName: String?): AppData = updateData { current ->
+        val resolved = scheduleName?.takeIf { current.prof.containsKey(it) }
+        current.copy(activeProfile = resolved)
+    }
+
+    suspend fun applyParsedBellSchedule(
+        targetPresetName: String?,
+        slots: List<BellSlot>,
+        activateForAllDays: Boolean
+    ): AppData = updateData { current ->
+        val sorted = slots.sortedBy { it.s }
+        val trimmedName = targetPresetName?.trim().orEmpty()
+        if (trimmedName.isEmpty()) {
+            // Replace base Default schedule and make Default active if requested
+            current.copy(
+                bells = sorted,
+                activeProfile = if (activateForAllDays) null else current.activeProfile
+            )
+        } else {
+            current.copy(
+                prof = current.prof + (trimmedName to sorted),
+                activeProfile = if (activateForAllDays) trimmedName else current.activeProfile
+            )
+        }
     }
 
     suspend fun addHolidayRange(name: String, fromDate: LocalDate, toDate: LocalDate): AppData = updateData { current ->
@@ -315,5 +369,6 @@ class TimetableRepository(private val context: Context) {
 
     companion object {
         private val KEY_APP_DATA = stringPreferencesKey("period_timer_app_data_json")
+        private val KEY_WINTER_PRESET_SEEDED = booleanPreferencesKey("winter_preset_seeded_v1")
     }
 }

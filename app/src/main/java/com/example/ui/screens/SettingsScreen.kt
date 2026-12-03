@@ -60,11 +60,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.BellNoticeParseResult
 import com.example.domain.SpreadsheetImportResult
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.ui.components.AddHolidayRangeDialog
 import com.example.ui.components.BellScheduleEditorCard
+import com.example.ui.components.ParsedBellReviewDialog
 import com.example.ui.components.RestoreBackupDialog
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
@@ -77,10 +79,17 @@ import java.time.LocalDate
 fun SettingsScreen(
     appData: AppData,
     lastImportResult: SpreadsheetImportResult?,
+    isScanningBellImage: Boolean,
+    pendingBellParse: BellNoticeParseResult?,
     onUpdateSettings: ((AppData) -> AppData) -> Unit,
     onSaveBellSchedule: (String?, List<BellSlot>) -> Unit,
     onCreateBellScheduleCopy: (String, List<BellSlot>) -> Unit,
     onDeleteBellSchedule: (String) -> Unit,
+    onSetActiveBellSchedule: (String?) -> Unit,
+    onScanBellNoticePhoto: () -> Unit,
+    onParseBellNoticeText: (String) -> Unit,
+    onApplyParsedBellSchedule: (String?, List<BellSlot>, Boolean) -> Unit,
+    onDismissPendingBellParse: () -> Unit,
     onAddHolidayRange: (String, LocalDate, LocalDate) -> Unit,
     onRemoveHolidayRange: (Int) -> Unit,
     onPickSpreadsheetFile: () -> Unit,
@@ -296,9 +305,13 @@ fun SettingsScreen(
             // 4. Bell time editor
             BellScheduleEditorCard(
                 appData = appData,
+                isScanningImage = isScanningBellImage,
                 onSaveSchedule = onSaveBellSchedule,
                 onCreateScheduleCopy = onCreateBellScheduleCopy,
                 onDeleteSchedule = onDeleteBellSchedule,
+                onSetActiveSchedule = onSetActiveBellSchedule,
+                onScanNoticePhoto = onScanBellNoticePhoto,
+                onPasteTimingText = onParseBellNoticeText,
                 onValidationError = onShowMessage
             )
 
@@ -502,6 +515,20 @@ fun SettingsScreen(
             onDismiss = { showRestoreDialog = false },
             onRestorePastedJson = onRestoreBackupJson,
             onPickJsonFile = onPickBackupFile
+        )
+    }
+
+    pendingBellParse?.let { parsed ->
+        ParsedBellReviewDialog(
+            result = parsed,
+            use24h = appData.h24,
+            onDismiss = onDismissPendingBellParse,
+            onSaveAndActivate = { name, slots ->
+                onApplyParsedBellSchedule(name, slots, true)
+            },
+            onSavePresetOnly = { name, slots ->
+                onApplyParsedBellSchedule(name, slots, false)
+            }
         )
     }
 }
