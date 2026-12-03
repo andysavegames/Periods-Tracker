@@ -152,16 +152,16 @@ object NotificationHelper {
         val upNext = live.upNext
         val upNextCompactLine: String? = upNext?.let { next ->
             if (!next.isNonClassSlot && next.parsedPeriod != null) {
-                val cls = next.parsedPeriod.className?.let { " → Class $it" }.orEmpty()
-                "NEXT: Per ${next.periodShortLabel} • ${next.parsedPeriod.subject}$cls (${next.startTimeFormatted})"
+                val cls = next.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
+                "NEXT:  Per ${next.periodShortLabel}  •  ${next.parsedPeriod.subject}$cls  (${next.startTimeFormatted})"
             } else {
                 val breakText = if (next.parsedPeriod?.isFree == true) "Free (Per ${next.periodShortLabel})" else next.slotDisplayName
                 val nc = next.nextClassAfterSlot
                 if (nc != null) {
-                    val cls = nc.parsed.className?.let { " → $it" }.orEmpty()
-                    "NEXT: $breakText (${next.startTimeFormatted}) • Class: Per ${nc.periodShortLabel} ${nc.parsed.subject}$cls (${nc.startTimeFormatted})"
+                    val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
+                    "NEXT:  $breakText (${next.startTimeFormatted})  •  Per ${nc.periodShortLabel}  •  ${nc.parsed.subject}$cls  (${nc.startTimeFormatted})"
                 } else {
-                    "NEXT: $breakText at ${next.startTimeFormatted}"
+                    "NEXT:  $breakText at ${next.startTimeFormatted}"
                 }
             }
         }
@@ -184,23 +184,23 @@ object NotificationHelper {
                 val range = "${ScheduleEngine.formatMinutesClock(phase.slot.s, data.h24)} – ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
                 val perBadge = ScheduleEngine.slotShortBadge(phase.slot)
                 title = if (phase.isActiveClass) {
-                    val cls = phase.parsedPeriod?.className?.let { " → Class $it" }.orEmpty()
-                    "NOW: Per $perBadge • ${phase.parsedPeriod?.subject ?: phase.slotDisplayName}$cls$mutedTag"
+                    val cls = phase.parsedPeriod?.className?.let { "  →  Class $it" }.orEmpty()
+                    "NOW:  Per $perBadge  •  ${phase.parsedPeriod?.subject ?: phase.slotDisplayName}$cls$mutedTag"
                 } else if (phase.parsedPeriod?.isFree == true) {
-                    "NOW: Free period (Per $perBadge)$mutedTag"
+                    "NOW:  Free period (Per $perBadge)$mutedTag"
                 } else {
-                    "NOW: ${phase.slotDisplayName}$mutedTag"
+                    "NOW:  ${phase.slotDisplayName}$mutedTag"
                 }
 
-                subtitle = upNextCompactLine ?: "Last slot of the day • Ends ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
+                subtitle = upNextCompactLine ?: "Last slot of the day  •  Ends ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
 
                 val nowDetail = if (phase.isActiveClass) {
-                    val cls = phase.parsedPeriod?.className?.let { " (Class $it)" }.orEmpty()
-                    "Now: ${phase.slotDisplayName} • ${phase.parsedPeriod?.subject}$cls • $range"
+                    val cls = phase.parsedPeriod?.className?.let { "  →  Class $it" }.orEmpty()
+                    "Now:  ${phase.slotDisplayName}  •  ${phase.parsedPeriod?.subject}$cls  •  $range"
                 } else if (phase.parsedPeriod?.isFree == true) {
-                    "Now: ${phase.slotDisplayName} • Free period • $range"
+                    "Now:  ${phase.slotDisplayName}  •  Free period  •  $range"
                 } else {
-                    "Now: ${phase.slotDisplayName} • $range"
+                    "Now:  ${phase.slotDisplayName}  •  $range"
                 }
                 inboxLines.add(nowDetail)
                 phase.note?.let { inboxLines.add("Note: $it") }
@@ -208,7 +208,7 @@ object NotificationHelper {
             }
             is LiveSchedulePhase.BetweenSlots -> {
                 chronometerTargetMs = phase.targetMillis
-                title = "NOW: Break$mutedTag"
+                title = "NOW:  Break$mutedTag"
                 subtitle = upNextCompactLine ?: "Next: ${ScheduleEngine.slotDisplayName(phase.nextSlot)}"
                 inboxLines.add("Break until ${ScheduleEngine.formatMinutesClock(phase.nextSlot.s, data.h24)}")
             }
@@ -222,14 +222,14 @@ object NotificationHelper {
         // Add structured Up Next & Next Class lines for expanded lock-screen view
         upNext?.let { next ->
             if (!next.isNonClassSlot && next.parsedPeriod != null) {
-                val cls = next.parsedPeriod.className?.let { " → Class $it" }.orEmpty()
-                inboxLines.add("Up Next: ${next.slotDisplayName} • ${next.parsedPeriod.subject}$cls at ${next.startTimeFormatted}")
+                val cls = next.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
+                inboxLines.add("Up Next:  ${next.slotDisplayName}  •  ${next.parsedPeriod.subject}$cls  at ${next.startTimeFormatted}")
             } else {
                 val breakName = if (next.parsedPeriod?.isFree == true) "${next.slotDisplayName} (Free)" else next.slotDisplayName
-                inboxLines.add("Up Next: $breakName at ${next.startTimeFormatted}")
+                inboxLines.add("Up Next:  $breakName at ${next.startTimeFormatted}")
                 next.nextClassAfterSlot?.let { nc ->
-                    val cls = nc.parsed.className?.let { " → Class $it" }.orEmpty()
-                    inboxLines.add("Next Class: ${nc.slotDisplayName} • ${nc.parsed.subject}$cls at ${nc.startTimeFormatted}")
+                    val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
+                    inboxLines.add("Next Class:  ${nc.slotDisplayName}  •  ${nc.parsed.subject}$cls  at ${nc.startTimeFormatted}")
                 }
             }
         }

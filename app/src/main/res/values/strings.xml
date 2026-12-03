@@ -11,6 +11,7 @@
     <string name="tab_now">Now</string>
     <string name="tab_day">Day</string>
     <string name="tab_week">Week</string>
+    <string name="tab_notes">Notes</string>
     <string name="tab_settings">Settings</string>
 
     <!-- Notification Channels -->

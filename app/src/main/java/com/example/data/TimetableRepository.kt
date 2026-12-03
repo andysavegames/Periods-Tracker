@@ -182,6 +182,40 @@ class TimetableRepository(private val context: Context) {
         return existing + (classKey to trimmedList)
     }
 
+    suspend fun addTopicForClass(
+        classKeyRaw: String,
+        topicText: String,
+        date: LocalDate = LocalDate.now()
+    ): AppData = updateData { current ->
+        val nextTp = addTopicToMap(current.tp, classKeyRaw, topicText, date)
+        current.copy(tp = nextTp)
+    }
+
+    suspend fun updateTopicForClass(
+        classKeyRaw: String,
+        index: Int,
+        newText: String
+    ): AppData = updateData { current ->
+        val key = ScheduleEngine.classKey(classKeyRaw)
+        val clean = newText.trim()
+        val list = current.tp[key]?.toMutableList() ?: return@updateData current
+        if (index !in list.indices || clean.isEmpty()) return@updateData current
+        list[index] = list[index].copy(t = clean)
+        current.copy(tp = current.tp + (key to list))
+    }
+
+    suspend fun deleteTopicForClass(
+        classKeyRaw: String,
+        index: Int
+    ): AppData = updateData { current ->
+        val key = ScheduleEngine.classKey(classKeyRaw)
+        val list = current.tp[key]?.toMutableList() ?: return@updateData current
+        if (index !in list.indices) return@updateData current
+        list.removeAt(index)
+        val nextTp = if (list.isEmpty()) current.tp - key else current.tp + (key to list)
+        current.copy(tp = nextTp)
+    }
+
     suspend fun swapPeriods(
         date: LocalDate,
         periodIndexA: Int,

@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.CalendarViewWeek
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
@@ -87,6 +89,7 @@ import com.example.ui.AppTab
 import com.example.ui.PeriodTimerViewModel
 import com.example.ui.components.PeriodEditSheet
 import com.example.ui.screens.DayScreen
+import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.NowScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WeekScreen
@@ -344,6 +347,14 @@ private fun PeriodTimerAppShell(
                             }
                         )
 
+                        AppTab.NOTES -> NotesScreen(
+                            appData = appData,
+                            today = now.toLocalDate(),
+                            onAddTopic = viewModel::addClassTopic,
+                            onUpdateTopic = viewModel::updateClassTopic,
+                            onDeleteTopic = viewModel::deleteClassTopic
+                        )
+
                         AppTab.SETTINGS -> SettingsScreen(
                             appData = appData,
                             lastImportResult = lastImportResult,
@@ -501,7 +512,7 @@ private fun SchoolBellBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -529,12 +540,15 @@ private fun SchoolBellBottomBar(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Box(
                         modifier = Modifier
-                            .width(28.dp)
+                            .width(26.dp)
                             .height(3.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(if (selected) BusYellow else androidx.compose.ui.graphics.Color.Transparent)
@@ -549,6 +563,7 @@ private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
     AppTab.NOW -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
     AppTab.DAY -> if (selected) Icons.Filled.Today else Icons.Outlined.Today
     AppTab.WEEK -> if (selected) Icons.Filled.CalendarViewWeek else Icons.Outlined.CalendarViewWeek
+    AppTab.NOTES -> if (selected) Icons.AutoMirrored.Filled.MenuBook else Icons.AutoMirrored.Outlined.MenuBook
     AppTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
 }
 

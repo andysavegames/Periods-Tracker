@@ -664,7 +664,7 @@ object ScheduleEngine {
                             kind = AlertKind.SLOT_START,
                             dateIso = iso,
                             title = title,
-                            body = bodyParts.joinToString(" • "),
+                            body = bodyParts.joinToString("  •  "),
                             periodIndex = slot.k
                         )
                     )
@@ -680,13 +680,13 @@ object ScheduleEngine {
                         val nextSummary = when {
                             upNext == null -> "School over after this period"
                             upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree -> {
-                                val cls = upNext.parsedPeriod.className?.let { " → Class $it" }.orEmpty()
-                                "GO TO: ${upNext.slotDisplayName} • ${upNext.parsedPeriod.subject}$cls (${upNext.startTimeFormatted})"
+                                val cls = upNext.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
+                                "GO TO: ${upNext.slotDisplayName}  •  ${upNext.parsedPeriod.subject}$cls  (${upNext.startTimeFormatted})"
                             }
                             upNext.nextClassAfterSlot != null -> {
                                 val nc = upNext.nextClassAfterSlot
-                                val cls = nc.parsed.className?.let { " → Class $it" }.orEmpty()
-                                "Next: ${upNext.slotDisplayName} (${upNext.startTimeFormatted}) | Next class: ${nc.slotDisplayName} • ${nc.parsed.subject}$cls (${nc.startTimeFormatted})"
+                                val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
+                                "Next: ${upNext.slotDisplayName} (${upNext.startTimeFormatted})  |  Next class: ${nc.slotDisplayName}  •  ${nc.parsed.subject}$cls  (${nc.startTimeFormatted})"
                             }
                             else -> "Next: ${upNext.slotDisplayName} at ${upNext.startTimeFormatted}"
                         }

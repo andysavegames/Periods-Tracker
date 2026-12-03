@@ -676,7 +676,7 @@ private fun UpNextCard(
                     color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Text(
-                        text = "${formatRelativeMinutes(upNext.minutesUntilStart)} • ${upNext.startTimeFormatted}",
+                        text = "${formatRelativeMinutes(upNext.minutesUntilStart)}  •  ${upNext.startTimeFormatted}",
                         style = TabularClockStyle,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier
@@ -702,7 +702,7 @@ private fun UpNextCard(
             } else {
                 // Calm strip for Free Period / Recess / Assembly / Reading
                 val breakLabel = if (upNext.parsedPeriod?.isFree == true) {
-                    "${upNext.slotDisplayName} • Free period"
+                    "${upNext.slotDisplayName}  •  Free period"
                 } else {
                     upNext.slotDisplayName
                 }
@@ -768,7 +768,7 @@ private fun UpNextCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "${formatRelativeMinutes(ptr.minutesUntilStart)} • ${ptr.startTimeFormatted}",
+                            text = "${formatRelativeMinutes(ptr.minutesUntilStart)}  •  ${ptr.startTimeFormatted}",
                             style = TabularClockStyle,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -779,7 +779,7 @@ private fun UpNextCard(
                         durationLabel = "${(ptr.slot.e - ptr.slot.s).coerceAtLeast(1)}m",
                         subject = ptr.parsed.subject,
                         className = ptr.parsed.className,
-                        timeWindow = "${ptr.slotDisplayName} • ${ptr.startTimeFormatted}",
+                        timeWindow = "${ptr.slotDisplayName}  •  ${ptr.startTimeFormatted}",
                         note = null,
                         lastTopic = null,
                         onClick = ptr.slot.k?.let { idx -> { onTapPeriod(idx) } },

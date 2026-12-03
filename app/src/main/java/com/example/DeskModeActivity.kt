@@ -141,7 +141,7 @@ private fun DeskModeScreen(
                     color = Color.White.copy(alpha = 0.85f)
                 )
                 Text(
-                    text = "${ScheduleEngine.formatHeaderDate(now.toLocalDate())} • ${ScheduleEngine.formatCurrentClock(now.toLocalTime(), appData.h24)}",
+                    text = "${ScheduleEngine.formatHeaderDate(now.toLocalDate())}  •  ${ScheduleEngine.formatCurrentClock(now.toLocalTime(), appData.h24)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.65f)
                 )
@@ -325,11 +325,11 @@ private fun DeskModeScreen(
                                 color = Color.White.copy(alpha = 0.18f)
                             ) {
                                 Text(
-                                    text = "NEXT • ${next.periodShortLabel}",
+                                    text = "NEXT  •  ${next.periodShortLabel}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = accent,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                             Text(
@@ -375,13 +375,39 @@ private fun DeskModeScreen(
 
                     if (next.isNonClassSlot && next.nextClassAfterSlot != null) {
                         val nc = next.nextClassAfterSlot
-                        val clsText = nc.parsed.className?.let { " → Class $it" }.orEmpty()
-                        Text(
-                            text = "Next class: Per ${nc.periodShortLabel} • ${nc.parsed.subject}$clsText at ${nc.startTimeFormatted}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = BusYellow
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Next class:  Per ${nc.periodShortLabel}  •  ${nc.parsed.subject}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BusYellow,
+                                modifier = Modifier.weight(1f)
+                            )
+                            nc.parsed.className?.let { cls ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = BusYellow
+                                ) {
+                                    Text(
+                                        text = "Class $cls",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BusYellowDarkInk,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = nc.startTimeFormatted,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BusYellow.copy(alpha = 0.92f)
+                            )
+                        }
                     }
                 }
             }

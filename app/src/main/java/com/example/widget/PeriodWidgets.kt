@@ -155,7 +155,7 @@ object PeriodWidgetUpdater {
             }
             is LiveSchedulePhase.InSlot -> {
                 val range = "${ScheduleEngine.formatMinutesClock(phase.slot.s, data.h24)} – ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
-                views.setTextViewText(R.id.widget_slot_label, "${phase.slotDisplayName} • $range")
+                views.setTextViewText(R.id.widget_slot_label, "${phase.slotDisplayName}  •  $range")
                 if (phase.isActiveClass) {
                     views.setTextViewText(R.id.widget_title, phase.parsedPeriod?.subject ?: phase.slotDisplayName)
                     val cls = phase.parsedPeriod?.className
@@ -237,12 +237,15 @@ object PeriodWidgetUpdater {
     private fun formatNextMedium(upNext: com.example.domain.UpNextInfo?): String {
         if (upNext == null) return "Last slot of the day"
         val base = if (upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree) {
-            "Up next: ${upNext.slotDisplayName} • ${upNext.parsedPeriod.raw} at ${upNext.startTimeFormatted}"
+            val cls = upNext.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
+            "Up next:  ${upNext.slotDisplayName}  •  ${upNext.parsedPeriod.subject}$cls  (${upNext.startTimeFormatted})"
         } else {
-            "Up next: ${upNext.slotDisplayName} at ${upNext.startTimeFormatted}"
+            "Up next:  ${upNext.slotDisplayName} at ${upNext.startTimeFormatted}"
         }
         return if (upNext.isNonClassSlot && upNext.nextClassAfterSlot != null) {
-            "$base | Class: ${upNext.nextClassAfterSlot.parsed.raw}"
+            val nc = upNext.nextClassAfterSlot
+            val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
+            "$base  |  Class:  Per ${nc.periodShortLabel}  •  ${nc.parsed.subject}$cls"
         } else {
             base
         }

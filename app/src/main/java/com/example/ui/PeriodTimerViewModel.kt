@@ -37,6 +37,7 @@ enum class AppTab(val label: String) {
     NOW("Now"),
     DAY("Day"),
     WEEK("Week"),
+    NOTES("Notes"),
     SETTINGS("Settings")
 }
 
@@ -227,6 +228,34 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             if (newTopic.isNotBlank()) {
                 showMessage("Topic logged for ${ScheduleEngine.classKey(effectiveText)}.")
             }
+        }
+    }
+
+    fun addClassTopic(classKey: String, topicText: String, date: LocalDate = LocalDate.now()) {
+        val cleanTopic = topicText.trim()
+        val cleanKey = ScheduleEngine.classKey(classKey)
+        if (cleanTopic.isEmpty() || cleanKey.isEmpty()) return
+        viewModelScope.launch {
+            val updated = repo.addTopicForClass(cleanKey, cleanTopic, date)
+            syncSystemSurfaces(updated)
+            showMessage("Logged topic for $cleanKey.")
+        }
+    }
+
+    fun updateClassTopic(classKey: String, index: Int, newText: String) {
+        if (newText.trim().isEmpty()) return
+        viewModelScope.launch {
+            val updated = repo.updateTopicForClass(classKey, index, newText)
+            syncSystemSurfaces(updated)
+            showMessage("Updated topic.")
+        }
+    }
+
+    fun deleteClassTopic(classKey: String, index: Int) {
+        viewModelScope.launch {
+            val updated = repo.deleteTopicForClass(classKey, index)
+            syncSystemSurfaces(updated)
+            showMessage("Removed topic entry.")
         }
     }
 

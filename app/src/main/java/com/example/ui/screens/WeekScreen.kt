@@ -7,38 +7,62 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.model.DefaultSeedData
+import com.example.model.SlotType
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
+import com.example.ui.theme.MintCountdown
 import com.example.ui.theme.NavyHero
+import com.example.ui.theme.NavyHeroTop
+import com.example.ui.theme.TabularClockStyle
+import com.example.ui.theme.WeekCellClassDark
+import com.example.ui.theme.WeekCellClassLight
+import com.example.ui.theme.WeekCellFreeDark
+import com.example.ui.theme.WeekCellFreeLight
+import com.example.ui.theme.WeekDayColBgDark
+import com.example.ui.theme.WeekDayColBgLight
+import com.example.ui.theme.WeekGridBorderDark
+import com.example.ui.theme.WeekGridBorderLight
+import com.example.ui.theme.WeekGridOuterBorderDark
+import com.example.ui.theme.WeekGridOuterBorderLight
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -51,6 +75,11 @@ private val WEEK_DAYS = listOf(
     6 to "Sat"
 )
 
+private val DAY_COL_WIDTH = 66.dp
+private val PERIOD_COL_WIDTH = 114.dp
+private val HEADER_ROW_HEIGHT = 56.dp
+private val DATA_ROW_HEIGHT = 76.dp
+
 @Composable
 fun WeekScreen(
     appData: AppData,
@@ -61,183 +90,404 @@ fun WeekScreen(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val todayWeekdayNumber = if (today.dayOfWeek == DayOfWeek.SUNDAY) -1 else today.dayOfWeek.value
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    val gridLineColor = if (isDark) WeekGridBorderDark else WeekGridBorderLight
+    val outerBorderColor = if (isDark) WeekGridOuterBorderDark else WeekGridOuterBorderLight
+    val classCellBg = if (isDark) WeekCellClassDark else WeekCellClassLight
+    val freeCellBg = if (isDark) WeekCellFreeDark else WeekCellFreeLight
+    val dayColBg = if (isDark) WeekDayColBgDark else WeekDayColBgLight
+    val todayRowTint = if (isDark) BusYellow.copy(alpha = 0.13f) else BusYellow.copy(alpha = 0.16f)
+
+    // Active period start times so each Period I..VIII header shows its real bell time
+    val periodStartLabels = remember(appData, today) {
+        val bells = ScheduleEngine.effectiveBellsForDate(appData, today)
+        val byIndex = bells.filter { it.t == SlotType.PERIOD && it.k != null }.associateBy { it.k!! }
+        (0 until 8).map { idx ->
+            byIndex[idx]?.let { ScheduleEngine.formatMinutesClock(it.s, appData.h24) } ?: ""
+        }
+    }
+
+    val activeScheduleLabel = remember(appData, today) {
+        ScheduleEngine.effectiveScheduleNameForDate(appData, today) ?: "Default bells"
+    }
+
+    val weeklyClassCount = remember(appData.tt) {
+        WEEK_DAYS.sumOf { (dayNum, _) ->
+            appData.tt[dayNum.toString()].orEmpty().count { it.isNotBlank() }
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(vScroll)
-            .padding(vertical = 12.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Tap any cell to edit that weekday's timetable. Scroll horizontally for Periods I–VIII.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(hScroll)
-                .padding(horizontal = 16.dp)
-                .testTag("week_grid_container")
+        // Top summary strip
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, gridLineColor),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(64.dp)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = if (isDark) BusYellow else NavyHero,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
                         Text(
-                            text = "Day",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = activeScheduleLabel,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Tap any cell to edit  •  Swipe right for Periods I–VIII",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    DefaultSeedData.ROMAN_PERIODS.forEach { roman ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = NavyHero,
-                            modifier = Modifier.width(108.dp)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "$weeklyClassCount/wk",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        // Framed High-Contrast Table with Sticky Left Day Column
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = freeCellBg,
+            border = BorderStroke(1.5.dp, outerBorderColor),
+            shadowElevation = if (isDark) 4.dp else 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("week_grid_container")
+        ) {
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                // LEFT STICKY COLUMN: DAY HEADER + MON..SAT
+                Column(modifier = Modifier.width(DAY_COL_WIDTH)) {
+                    // Top-left Day corner header
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(HEADER_ROW_HEIGHT)
+                            .background(NavyHeroTop),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "DAY",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            color = BusYellow
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.5.dp, color = outerBorderColor)
+
+                    WEEK_DAYS.forEachIndexed { idx, (dayNum, dayLabel) ->
+                        val isToday = dayNum == todayWeekdayNumber
+                        val nextIsToday = WEEK_DAYS.getOrNull(idx + 1)?.first == todayWeekdayNumber
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(DATA_ROW_HEIGHT)
+                                .background(if (isToday) todayRowTint else dayColBg)
+                                .testTag("week_row_$dayNum")
                         ) {
-                            Text(
-                                text = "Period $roman",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = BusYellow,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            if (isToday) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(4.dp)
+                                        .fillMaxHeight()
+                                        .background(BusYellow)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 6.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = dayLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isToday) {
+                                        if (isDark) BusYellow else NavyHero
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                if (isToday) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = BusYellow
+                                    ) {
+                                        Text(
+                                            text = "TODAY",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = BusYellowDarkInk,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (idx < WEEK_DAYS.lastIndex) {
+                            HorizontalDivider(
+                                thickness = if (isToday || nextIsToday) 1.5.dp else 1.dp,
+                                color = if (isToday || nextIsToday) BusYellow.copy(alpha = 0.85f) else gridLineColor
                             )
                         }
                     }
                 }
 
-                // Monday - Saturday Rows
-                WEEK_DAYS.forEach { (dayNum, dayLabel) ->
-                    val isToday = dayNum == todayWeekdayNumber
-                    val rowPeriods = appData.tt[dayNum.toString()].orEmpty()
+                // Crisp vertical separator between sticky Day column and scrolling Periods I-VIII
+                VerticalDivider(thickness = 1.5.dp, color = outerBorderColor)
 
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isToday) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            }
-                        ),
-                        border = if (isToday) BorderStroke(1.5.dp, BusYellow) else null,
-                        elevation = CardDefaults.cardElevation(defaultElevation = if (isToday) 3.dp else 1.dp),
-                        modifier = Modifier.testTag("week_row_$dayNum")
-                    ) {
+                // RIGHT HORIZONTALLY SCROLLABLE PERIOD COLUMNS
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(hScroll)
+                ) {
+                    Column {
+                        // Period I..VIII Header Row with start bell times
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            modifier = Modifier
+                                .height(HEADER_ROW_HEIGHT)
+                                .background(NavyHero)
                         ) {
-                            // Day pill
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.width(56.dp)
-                            ) {
-                                if (isToday) {
+                            DefaultSeedData.ROMAN_PERIODS.forEachIndexed { pIdx, roman ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(PERIOD_COL_WIDTH)
+                                        .fillMaxHeight()
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "Period $roman",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BusYellow,
+                                        maxLines = 1
+                                    )
+                                    val startStr = periodStartLabels.getOrNull(pIdx).orEmpty()
+                                    if (startStr.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = startStr,
+                                            style = TabularClockStyle.copy(fontSize = 11.sp),
+                                            color = Color.White.copy(alpha = 0.80f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                if (pIdx < 7) {
+                                    VerticalDivider(
+                                        thickness = 1.dp,
+                                        color = Color.White.copy(alpha = 0.24f)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 1.5.dp, color = outerBorderColor)
+
+                        // Data Rows (Monday - Saturday)
+                        WEEK_DAYS.forEachIndexed { dayIdx, (dayNum, _) ->
+                            val isToday = dayNum == todayWeekdayNumber
+                            val nextIsToday = WEEK_DAYS.getOrNull(dayIdx + 1)?.first == todayWeekdayNumber
+                            val rowPeriods = appData.tt[dayNum.toString()].orEmpty()
+
+                            Row(modifier = Modifier.height(DATA_ROW_HEIGHT)) {
+                                for (pIdx in 0 until 8) {
+                                    val raw = rowPeriods.getOrNull(pIdx)?.trim().orEmpty()
+                                    val parsed = ScheduleEngine.parsePeriodText(raw)
+                                    val isFree = parsed.isFree
+                                    val hasNotes = !isFree && ScheduleEngine.topicsForClass(appData, raw).isNotEmpty()
+
+                                    val cellBg = when {
+                                        isFree && isToday -> if (isDark) Color(0xFF1A2229) else Color(0xFFFAF6E6)
+                                        isFree -> freeCellBg
+                                        isToday -> if (isDark) Color(0xFF23374B) else Color(0xFFFFFCEB)
+                                        else -> classCellBg
+                                    }
+
                                     Box(
                                         modifier = Modifier
-                                            .width(24.dp)
-                                            .height(3.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(BusYellow)
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                }
-                                Text(
-                                    text = dayLabel,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            // 8 period cells
-                            for (pIdx in 0 until 8) {
-                                val raw = rowPeriods.getOrNull(pIdx)?.trim().orEmpty()
-                                val parsed = ScheduleEngine.parsePeriodText(raw)
-                                val isFree = parsed.isFree
-
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isFree) {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isFree) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                    ),
-                                    modifier = Modifier
-                                        .width(108.dp)
-                                        .height(64.dp)
-                                        .clickable { onTapCell(dayNum, pIdx) }
-                                        .testTag("week_cell_${dayNum}_$pIdx")
-                                ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.Center,
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            .width(PERIOD_COL_WIDTH)
+                                            .fillMaxHeight()
+                                            .background(cellBg)
+                                            .clickable { onTapCell(dayNum, pIdx) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .testTag("week_cell_${dayNum}_$pIdx")
                                     ) {
-                                        if (isFree) {
-                                            Text(
-                                                text = "free",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontStyle = FontStyle.Italic,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        if (hasNotes) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MintCountdown)
                                             )
-                                        } else {
-                                            Text(
-                                                text = parsed.subject,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            parsed.className?.let { cls ->
-                                                Spacer(modifier = Modifier.height(3.dp))
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = BusYellow
-                                                ) {
-                                                    Text(
-                                                        text = cls,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = BusYellowDarkInk,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalArrangement = Arrangement.Center,
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            if (isFree) {
+                                                Text(
+                                                    text = "Free",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontStyle = FontStyle.Italic,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                        alpha = if (isDark) 0.65f else 0.75f
                                                     )
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = parsed.subject,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                                parsed.className?.let { cls ->
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = BusYellow
+                                                    ) {
+                                                        Text(
+                                                            text = cls,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = BusYellowDarkInk,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+
+                                    if (pIdx < 7) {
+                                        VerticalDivider(
+                                            thickness = 1.dp,
+                                            color = if (isToday) BusYellow.copy(alpha = 0.45f) else gridLineColor
+                                        )
+                                    }
                                 }
+                            }
+
+                            if (dayIdx < WEEK_DAYS.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = if (isToday || nextIsToday) 1.5.dp else 1.dp,
+                                    color = if (isToday || nextIsToday) BusYellow.copy(alpha = 0.85f) else gridLineColor
+                                )
                             }
                         }
                     }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(24.dp))
+
+        // Compact legend footer
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LegendSwatch(color = classCellBg, borderColor = gridLineColor, label = "Class")
+            LegendSwatch(color = freeCellBg, borderColor = gridLineColor, label = "Free")
+            LegendSwatch(color = BusYellow, borderColor = BusYellow, label = "Today")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MintCountdown)
+                )
+                Text(
+                    text = "Has notes",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun LegendSwatch(
+    color: Color,
+    borderColor: Color,
+    label: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(4.dp),
+            color = color,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.size(12.dp)
+        ) {}
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

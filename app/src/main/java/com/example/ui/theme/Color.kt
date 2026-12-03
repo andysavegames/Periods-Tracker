@@ -38,3 +38,17 @@ val EditedBadgeBgLight = Color(0xFFFEF3C7)
 val EditedBadgeTextLight = Color(0xFF92400E)
 val EditedBadgeBgDark = Color(0xFF3A2D0B)
 val EditedBadgeTextDark = Color(0xFFFDE68A)
+
+// Week timetable high-contrast grid tokens
+val WeekGridBorderLight = Color(0xFFAAB9CA)
+val WeekGridOuterBorderLight = Color(0xFF7B93AD)
+val WeekCellClassLight = Color(0xFFFFFFFF)
+val WeekCellFreeLight = Color(0xFFF1F5F9)
+val WeekDayColBgLight = Color(0xFFE6EEF6)
+
+val WeekGridBorderDark = Color(0xFF47627E)
+val WeekGridOuterBorderDark = Color(0xFF6484A6)
+val WeekCellClassDark = Color(0xFF1A2B3D)
+val WeekCellFreeDark = Color(0xFF0E1823)
+val WeekDayColBgDark = Color(0xFF122335)
+
