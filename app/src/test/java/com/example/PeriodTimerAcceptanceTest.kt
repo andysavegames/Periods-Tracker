@@ -1,20 +1,38 @@
 package com.example
 
+import com.example.alerts.NotificationHelper
+import com.example.data.NotesDraftStore
+import com.example.data.NotesDraftStoreState
+import com.example.data.RecoverableNotesDraft
+import com.example.data.TimetableRepository
+import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParser
+import com.example.domain.ExportableClassNotes
+import com.example.domain.ExportableDayReminder
 import com.example.domain.HeroStyle
 import com.example.domain.LiveSchedulePhase
+import com.example.domain.ModularBackupArchiver
+import com.example.domain.NotesExporter
+import com.example.domain.NotesHierarchyBuilder
+import com.example.domain.NotesImportMode
+import com.example.domain.NotesPdfAndZipExporter
+import com.example.domain.OcrBoxPiece
 import com.example.domain.OcrTextPiece
+import com.example.domain.SavedNotesFilter
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
+import com.example.domain.TimetableGridParser
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
 import com.example.model.HolidayRange
+import com.example.model.TopicEntry
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -22,6 +40,7 @@ import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
@@ -354,6 +373,467 @@ class PeriodTimerAcceptanceTest {
         assertNotNull(p2Warning)
         assertTrue(p2Warning!!.body.contains("GO TO: Period III"))
         assertTrue(p2Warning.body.contains("Class 2B"))
+    }
+
+    @Test
+    fun check12_timetableGridParser_reconstructsUprightRotatedOcrAndPastedText() {
+        // Build 2D OCR bounding boxes matching the printed COMPUTER INSTRUCTOR sheet (with vertical LUNCH column)
+        val colXs = mapOf(
+            0 to 160, 1 to 260, 2 to 360, 3 to 460,
+            // LUNCH column at x = 540
+            4 to 620, 5 to 720, 6 to 820, 7 to 920
+        )
+        val rowYs = mapOf(1 to 200, 2 to 280, 3 to 360, 4 to 440, 5 to 520, 6 to 600)
+
+        val pieces = mutableListOf<OcrBoxPiece>()
+        // Header title
+        pieces.add(OcrBoxPiece("COMPUTER INSTRUCTOR", left = 360, top = 40, right = 680, bottom = 72))
+        // Table column headers
+        pieces.add(OcrBoxPiece("DAY", left = 30, top = 115, right = 100, bottom = 140))
+        listOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII").forEachIndexed { idx, roman ->
+            val cx = colXs[idx]!!
+            pieces.add(OcrBoxPiece(roman, left = cx - 18, top = 115, right = cx + 18, bottom = 140))
+        }
+        // Vertical L U N C H letters between IV and V
+        listOf("L", "U", "N", "C", "H").forEachIndexed { idx, ch ->
+            val cy = 220 + idx * 80
+            pieces.add(OcrBoxPiece(ch, left = 530, top = cy - 12, right = 550, bottom = cy + 12))
+        }
+        // Weekday labels + stacked two-line subject/class cells matching attached timetable
+        val expectedRows = mapOf(
+            1 to listOf("", "COMPUTER 5A", "ART 2B", "COMPUTER 3A", "", "COMPUTER 4A", "ART 1B", "LIBRARY 5A"),
+            2 to listOf("COMPUTER 3B", "COMPUTER 4B", "LIBRARY 5B", "COMPUTER 5B", "", "ART 2B", "", "VE 6A"),
+            3 to listOf("COMPUTER 3B", "COMPUTER 4A", "ART 2A", "LIBRARY 3B", "COMPUTER 4B", "", "GAMES 3A", ""),
+            4 to listOf("", "ART 1A", "", "COMPUTER 5B", "COMPUTER 3A", "LIBRARY 4A", "", "VE 6B"),
+            5 to listOf("", "COMPUTER 4B", "COMPUTER 5A", "COMPUTER 3B", "", "COMPUTER 5B", "", "GAMES 3A"),
+            6 to listOf("CLA 3A", "COMPUTER 4A", "COMPUTER 5A", "", "COMPUTER 3A", "LIBRARY 4B", "GAMES 3B", "")
+        )
+        val dayNames = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY")
+        dayNames.forEachIndexed { idx, dayName ->
+            val dayNum = idx + 1
+            val cy = rowYs[dayNum]!!
+            pieces.add(OcrBoxPiece(dayName, left = 20, top = cy - 12, right = 115, bottom = cy + 12))
+            expectedRows[dayNum]!!.forEachIndexed { pIdx, cell ->
+                if (cell.isNotEmpty()) {
+                    val parts = cell.split(" ")
+                    val cx = colXs[pIdx]!!
+                    // Stacked 2-line print: subject on top line, class on bottom line
+                    pieces.add(OcrBoxPiece(parts[0], left = cx - 38, top = cy - 20, right = cx + 38, bottom = cy - 2))
+                    if (parts.size > 1) {
+                        pieces.add(OcrBoxPiece(parts[1], left = cx - 18, top = cy + 4, right = cx + 18, bottom = cy + 22))
+                    }
+                }
+            }
+        }
+        // Footer noise that must be ignored
+        pieces.add(OcrBoxPiece("I/C TIME TABLE", left = 40, top = 700, right = 200, bottom = 725))
+        pieces.add(OcrBoxPiece("PRINCIPAL", left = 800, top = 700, right = 940, bottom = 725))
+
+        val expectedCount = expectedRows.values.sumOf { row -> row.count { it.isNotEmpty() } }
+
+        // 1. Upright 0° scan
+        val uprightRes = TimetableGridParser.parseOcrPieces(pieces)
+        assertTrue(uprightRes.success)
+        assertEquals(expectedCount, uprightRes.detectedClassCount)
+        assertEquals("COMPUTER INSTRUCTOR", uprightRes.detectedHeaderTitle)
+        for (d in 1..6) {
+            assertEquals("Upright day $d mismatch", expectedRows[d], uprightRes.grid[d.toString()])
+        }
+
+        // 2. Sideways 90°-rotated photo scan (simulating portrait photo of landscape sheet)
+        val maxY = pieces.maxOf { it.bottom }
+        val rotated90 = pieces.map { p ->
+            OcrBoxPiece(
+                text = p.text,
+                left = maxY - p.bottom,
+                top = p.left,
+                right = maxY - p.top,
+                bottom = p.right
+            )
+        }
+        val rotRes = TimetableGridParser.parseOcrPieces(rotated90)
+        assertTrue(rotRes.success)
+        assertEquals(expectedCount, rotRes.detectedClassCount)
+        for (d in 1..6) {
+            assertEquals("Rotated 90° day $d mismatch", expectedRows[d], rotRes.grid[d.toString()])
+        }
+
+        // 3. Pasted timetable text with LUNCH column
+        val pasted = """
+            DAY	I	II	III	IV	LUNCH	V	VI	VII	VIII
+            Monday	-	COMPUTER 5A	ART 2B	COMPUTER 3A		-	COMPUTER 4A	ART 1B	LIBRARY 5A
+            Saturday	CLA 3A	COMPUTER 4A	COMPUTER 5A	-		COMPUTER 3A	LIBRARY 4B	GAMES 3B	-
+        """.trimIndent()
+        val pastedRes = TimetableGridParser.parsePastedText(pasted)
+        assertTrue(pastedRes.success)
+        assertEquals("COMPUTER 5A", pastedRes.grid["1"]!![1])
+        assertEquals("COMPUTER 4A", pastedRes.grid["1"]!![5])
+        assertEquals("CLA 3A", pastedRes.grid["6"]!![0])
+        assertEquals("GAMES 3B", pastedRes.grid["6"]!![6])
+    }
+
+    @Test
+    fun check13_notesExporter_formatsFilteredAndSingleClassLogs() {
+        val exportDate = LocalDate.of(2026, 12, 3)
+        val groups = listOf(
+            ExportableClassNotes(
+                classKey = "COMPUTER 5A",
+                subject = "COMPUTER",
+                className = "5A",
+                weekdayLabels = listOf("Mon", "Fri", "Sat"),
+                topics = listOf(
+                    TopicEntry(d = "03/12", t = "Scratch loops and events"),
+                    TopicEntry(d = "29/11", t = "Intro to Scratch sprites")
+                )
+            )
+        )
+        val reminders = listOf(
+            ExportableDayReminder(periodRoman = "II", periodText = "COMPUTER 5A", note = "Check lab PCs")
+        )
+
+        val fullText = NotesExporter.formatFilteredLog(
+            teacherName = "Badrinath",
+            exportDate = exportDate,
+            filterLabel = "Today's classes",
+            searchQuery = "",
+            groups = groups,
+            todayReminders = reminders
+        )
+        assertTrue(fullText.contains("Badrinath — Class Teaching Notes"))
+        assertTrue(fullText.contains("CLASS 5A  •  COMPUTER"))
+        assertTrue(fullText.contains("[Latest] Scratch loops and events"))
+        assertTrue(fullText.contains("Period II  •  COMPUTER 5A: Check lab PCs"))
+
+        val singleText = NotesExporter.formatSingleClassLog(
+            teacherName = "Badrinath",
+            exportDate = exportDate,
+            group = groups.first()
+        )
+        assertTrue(singleText.contains("Class 5A  •  COMPUTER — Teaching Log"))
+        assertTrue(singleText.contains("03/12  -  Scratch loops and events (Last taught)"))
+        assertEquals("PeriodTimer_Notes_2026-12-03.txt", NotesExporter.suggestedFileName(exportDate))
+        assertEquals("PeriodTimer_COMPUTER_5A_Notes_2026-12-03.txt", NotesExporter.suggestedFileName(exportDate, "COMPUTER 5A"))
+    }
+
+    @Test
+    fun check14_notesHierarchy_savedOnlyGroupingAndHideUnhideFilters() {
+        val monday = LocalDate.of(2026, 11, 30)
+
+        // 1. When no notes are saved, NO class cards should appear, while timetable classes stay available for "+ Add note"
+        val emptyState = NotesHierarchyBuilder.build(defaultData, monday)
+        assertTrue(emptyState.gradeGroups.isEmpty())
+        assertEquals(0, emptyState.totalSavedEntriesCount)
+        assertTrue(emptyState.allTimetableClassKeys.contains("COMPUTER 5A"))
+
+        // 2. Add notes for 5A (two subjects), 5B, and 2B -> should group naturally into Class 2 and Class 5 -> Section A / Section B
+        val withNotes = defaultData.copy(
+            tp = mapOf(
+                "COMPUTER 5A" to listOf(TopicEntry("30/11", "Scratch loops")),
+                "LIBRARY 5A" to listOf(TopicEntry("30/11", "Book review")),
+                "COMPUTER 5B" to listOf(TopicEntry("29/11", "Word formatting")),
+                "ART 2B" to listOf(TopicEntry("30/11", "Primary colors"))
+            )
+        )
+        val built = NotesHierarchyBuilder.build(withNotes, monday)
+        assertEquals(4, built.totalSavedEntriesCount)
+        assertEquals(listOf("Class 2", "Class 5"), built.gradeGroups.map { it.gradeLabel })
+
+        val class5 = built.gradeGroups.first { it.gradeKey == "5" }
+        assertEquals(listOf("Section A", "Section B"), class5.sections.map { it.sectionLabel })
+        val sec5A = class5.sections.first { it.sectionKey == "5A" }
+        assertEquals(setOf("COMPUTER", "LIBRARY"), sec5A.entries.map { it.subject }.toSet())
+
+        // 3. Hide entire Class 5 -> only Class 2 visible
+        val hideGrade = NotesHierarchyBuilder.build(withNotes.copy(hiddenNoteGrades = listOf("5")), monday)
+        assertEquals(listOf("Class 2"), hideGrade.gradeGroups.map { it.gradeLabel })
+        assertEquals(3, hideGrade.hiddenSavedEntriesCount)
+
+        // 4. Hide Section 5A -> Class 5 shows only Section B
+        val hideSection = NotesHierarchyBuilder.build(withNotes.copy(hiddenNoteSections = listOf("5A")), monday)
+        val class5AfterSecHide = hideSection.gradeGroups.first { it.gradeKey == "5" }
+        assertEquals(listOf("Section B"), class5AfterSecHide.sections.map { it.sectionLabel })
+        assertEquals(2, hideSection.hiddenSavedEntriesCount)
+
+        // 5. Hide subject COMPUTER across all classes -> only LIBRARY 5A and ART 2B remain
+        val hideSubject = NotesHierarchyBuilder.build(withNotes.copy(hiddenNoteSubjects = listOf("COMPUTER")), monday)
+        assertEquals(setOf("LIBRARY 5A", "ART 2B"), hideSubject.flattenedVisibleEntries.map { it.classKey }.toSet())
+        assertEquals(2, hideSubject.hiddenSavedEntriesCount)
+
+        // 6. Hide specific key COMPUTER 5A -> LIBRARY 5A and COMPUTER 5B stay visible
+        val hideKey = NotesHierarchyBuilder.build(withNotes.copy(hiddenNoteKeys = listOf("COMPUTER 5A")), monday)
+        assertEquals(setOf("LIBRARY 5A", "COMPUTER 5B", "ART 2B"), hideKey.flattenedVisibleEntries.map { it.classKey }.toSet())
+
+        // 7. Search by "Class 5 Section A" narrows cleanly to Section A
+        val search5A = NotesHierarchyBuilder.build(withNotes, monday, SavedNotesFilter.ALL, "Class 5 Section A")
+        assertEquals(1, search5A.gradeGroups.size)
+        assertEquals(listOf("Section A"), search5A.gradeGroups.first().sections.map { it.sectionLabel })
+    }
+
+    @Test
+    fun check15_ongoingNotification_deduplicatesCurrentClassAndKeepsTimeNoteTopicUpNext() {
+        // Monday 2026-11-30 at 08:40 -> Period II (COMPUTER 5A, 8:30 AM - 9:10 AM), Up Next: Period III (ART 2B at 9:10 AM)
+        val monday0840 = LocalDateTime.of(2026, 11, 30, 8, 40, 0)
+        val withNoteAndTopic = defaultData.copy(
+            pn = mapOf("2026-11-30-1" to "Bring lab keys"),
+            tp = mapOf("COMPUTER 5A" to listOf(TopicEntry("29/11", "Scratch loops")))
+        )
+
+        val content = NotificationHelper.buildOngoingNotificationContent(withNoteAndTopic, monday0840)
+
+        // Header shows active class ONCE
+        assertEquals("NOW:  Per II  •  COMPUTER  →  Class 5A", content.title)
+        // Expanded lines do NOT repeat the active current class/subject
+        assertTrue(content.inboxLines.none { it.contains("COMPUTER") || it.contains("Class 5A") })
+        // Expanded lines include Time window, Note, Last topic, and Up Next
+        assertEquals("Time:  8:30 AM – 9:10 AM", content.inboxLines[0])
+        assertTrue(content.inboxLines.contains("Note:  Bring lab keys"))
+        assertTrue(content.inboxLines.contains("Last topic:  Scratch loops (29/11)"))
+        assertTrue(content.inboxLines.any { it.startsWith("Up Next:") && it.contains("ART") && it.contains("Class 2B") })
+    }
+
+    @Test
+    fun check16_bulkTopicDeletionAndNotesZipBundler() {
+        val existingTp = mapOf(
+            "COMPUTER 5A" to listOf(
+                TopicEntry("04/12", "Topic A"),
+                TopicEntry("02/12", "Topic B"),
+                TopicEntry("30/11", "Topic C")
+            ),
+            "ART 2B" to listOf(TopicEntry("03/12", "Color wheel")),
+            "LIBRARY 5A" to listOf(TopicEntry("01/12", "Reading log"))
+        )
+
+        // Delete index 0 and 2 from COMPUTER 5A, and the only note from ART 2B
+        val (afterDelete, removedCount) = TimetableRepository.applyBulkTopicDeletion(
+            existingTp = existingTp,
+            selections = mapOf(
+                "COMPUTER 5A" to setOf(0, 2),
+                "ART 2B" to setOf(0)
+            )
+        )
+        assertEquals(3, removedCount)
+        assertFalse(afterDelete.containsKey("ART 2B"))
+        assertEquals(listOf(TopicEntry("02/12", "Topic B")), afterDelete["COMPUTER 5A"])
+        assertEquals(1, afterDelete["LIBRARY 5A"]?.size)
+
+        // Notes ZIP export must contain per-class .txt files AND one combined .pdf
+        val selectedGroups = listOf(
+            ExportableClassNotes(
+                classKey = "COMPUTER 5A",
+                subject = "COMPUTER",
+                className = "5A",
+                weekdayLabels = listOf("Mon", "Wed"),
+                topics = listOf(TopicEntry("02/12", "Topic B"))
+            ),
+            ExportableClassNotes(
+                classKey = "LIBRARY 5A",
+                subject = "LIBRARY",
+                className = "5A",
+                weekdayLabels = listOf("Mon"),
+                topics = listOf(TopicEntry("01/12", "Reading log"))
+            )
+        )
+        val zipBytes = NotesPdfAndZipExporter.buildNotesZipBytes(
+            teacherName = "Badrinath",
+            exportDate = LocalDate.of(2026, 12, 4),
+            scopeLabel = "Selected Notes",
+            groups = selectedGroups,
+            pdfBytesProvider = { "%PDF-1.4\nFAKE_PDF_CONTENT".toByteArray(Charsets.UTF_8) }
+        )
+
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                entries[e.name] = zis.readBytes()
+                zis.closeEntry()
+                e = zis.nextEntry
+            }
+        }
+        assertTrue(entries.containsKey("classes/COMPUTER_5A.txt"))
+        assertTrue(entries.containsKey("classes/LIBRARY_5A.txt"))
+        assertTrue(entries.containsKey("Combined_Teaching_Notes.pdf"))
+        assertTrue(entries["classes/COMPUTER_5A.txt"]!!.toString(Charsets.UTF_8).contains("Topic B"))
+        assertTrue(entries["Combined_Teaching_Notes.pdf"]!!.toString(Charsets.UTF_8).startsWith("%PDF-1.4"))
+    }
+
+    @Test
+    fun check17_modularBackupZip_selectiveExportInspectAndMergeVsReplaceImport() {
+        val exportDate = LocalDate.of(2026, 12, 4)
+        val sourceData = defaultData.copy(
+            teacher = "Badrinath",
+            activeProfile = DefaultSeedData.WINTER_PRESET_NAME,
+            tp = mapOf(
+                "COMPUTER 5A" to listOf(
+                    TopicEntry("04/12", "Scratch variables"),
+                    TopicEntry("01/12", "Scratch loops")
+                ),
+                "LIBRARY 5A" to listOf(TopicEntry("02/12", "Story summary"))
+            ),
+            hr = listOf(HolidayRange("2026-12-25", "2026-12-31", "Winter Break"))
+        )
+
+        // 1. Export partial ZIP containing ONLY Bell Timings + Teaching Notes
+        val partialZip = ModularBackupArchiver.createBackupZipBytes(
+            data = sourceData,
+            selectedModules = setOf(BackupModule.BELL_TIMINGS, BackupModule.NOTES),
+            exportDate = exportDate
+        )
+
+        val zipFileNames = mutableSetOf<String>()
+        var readableTxt = ""
+        ZipInputStream(ByteArrayInputStream(partialZip)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                zipFileNames.add(e.name)
+                if (e.name == ModularBackupArchiver.FILE_NOTES_READABLE) {
+                    readableTxt = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                zis.closeEntry()
+                e = zis.nextEntry
+            }
+        }
+        assertTrue(zipFileNames.contains(ModularBackupArchiver.FILE_MANIFEST))
+        assertTrue(zipFileNames.contains(ModularBackupArchiver.FILE_BELLS))
+        assertTrue(zipFileNames.contains(ModularBackupArchiver.FILE_NOTES))
+        assertTrue(zipFileNames.contains(ModularBackupArchiver.FILE_NOTES_READABLE))
+        assertFalse(zipFileNames.contains(ModularBackupArchiver.FILE_TIMETABLE))
+        assertFalse(zipFileNames.contains(ModularBackupArchiver.FILE_HOLIDAYS_SETTINGS))
+        assertTrue(readableTxt.contains("Scratch variables"))
+
+        // 2. Inspect ZIP -> detects only BELL_TIMINGS and NOTES
+        val inspected = ModularBackupArchiver.inspectBackupBytes(partialZip).getOrThrow()
+        assertEquals(setOf(BackupModule.BELL_TIMINGS, BackupModule.NOTES), inspected.availableModules)
+        assertEquals("2026-12-04", inspected.exportedDate)
+        assertEquals("Badrinath", inspected.teacherName)
+
+        // 3. Selective import of NOTES ONLY in MERGE mode onto existing device data
+        val existingDevice = defaultData.copy(
+            teacher = "Existing Teacher",
+            activeProfile = null,
+            tp = mapOf(
+                "COMPUTER 5A" to listOf(
+                    TopicEntry("04/12", "Scratch variables"), // duplicate of backup -> should NOT duplicate
+                    TopicEntry("03/12", "Local note to keep")
+                )
+            )
+        )
+        val mergedResult = ModularBackupArchiver.applySelectiveImport(
+            current = existingDevice,
+            archive = inspected,
+            selectedModules = setOf(BackupModule.NOTES),
+            notesImportMode = NotesImportMode.MERGE
+        )
+        // Unchecked modules (Bell timings & Teacher name) must stay completely untouched!
+        assertEquals("Existing Teacher", mergedResult.teacher)
+        assertEquals(null, mergedResult.activeProfile)
+        // Notes merged cleanly with deduplication
+        val comp5ANotes = mergedResult.tp["COMPUTER 5A"].orEmpty()
+        assertEquals(3, comp5ANotes.size)
+        assertTrue(comp5ANotes.any { it.t == "Local note to keep" })
+        assertTrue(comp5ANotes.any { it.t == "Scratch loops" })
+        assertEquals(1, mergedResult.tp["LIBRARY 5A"]?.size)
+
+        // 4. Selective import of NOTES + BELL_TIMINGS in REPLACE mode
+        val replacedResult = ModularBackupArchiver.applySelectiveImport(
+            current = existingDevice,
+            archive = inspected,
+            selectedModules = setOf(BackupModule.BELL_TIMINGS, BackupModule.NOTES),
+            notesImportMode = NotesImportMode.REPLACE
+        )
+        assertEquals(DefaultSeedData.WINTER_PRESET_NAME, replacedResult.activeProfile)
+        assertEquals(2, replacedResult.tp["COMPUTER 5A"]?.size)
+        assertFalse(replacedResult.tp["COMPUTER 5A"]!!.any { it.t == "Local note to keep" })
+        // Teacher name still untouched because TIMETABLE was not selected
+        assertEquals("Existing Teacher", replacedResult.teacher)
+
+        // 5. Full 4-module ZIP backup includes all 4 modules
+        val fullZip = ModularBackupArchiver.createBackupZipBytes(
+            data = sourceData,
+            selectedModules = BackupModule.entries.toSet(),
+            exportDate = exportDate
+        )
+        val fullInspected = ModularBackupArchiver.inspectBackupBytes(fullZip).getOrThrow()
+        assertEquals(BackupModule.entries.toSet(), fullInspected.availableModules)
+    }
+
+    @Test
+    fun check18_notesDraftStore_autoSaveRecoveryAndClearing() {
+        var state = NotesDraftStoreState()
+        assertNull(state.mostRecentNotesTabDraft())
+
+        // 1. Auto-save a general "+ Add note" draft and a class-scoped "+ Log" draft
+        state = NotesDraftStore.applySaveAddDraft(
+            current = state,
+            preselectedClassKey = null,
+            classKey = "COMPUTER 5A",
+            topicText = "Started Scratch broadcast events",
+            savedAtMillis = 1_700_000_001_000L
+        )
+        state = NotesDraftStore.applySaveAddDraft(
+            current = state,
+            preselectedClassKey = "ART 2B",
+            classKey = "ART 2B",
+            topicText = "Watercolor warm vs cool shades",
+            savedAtMillis = 1_700_000_002_000L
+        )
+        assertEquals("Started Scratch broadcast events", state.getAddDraft(null)?.topicText)
+        assertEquals("Watercolor warm vs cool shades", state.getAddDraft("ART 2B")?.topicText)
+
+        // Most recent draft should be the ART 2B scoped draft
+        val recentAdd = state.mostRecentNotesTabDraft()
+        assertTrue(recentAdd is RecoverableNotesDraft.Add)
+        assertEquals("ART 2B", recentAdd?.classLabel)
+
+        // 2. Auto-save an edit draft with a newer timestamp -> becomes most recent recoverable draft
+        state = NotesDraftStore.applySaveEditDraft(
+            current = state,
+            classKey = "COMPUTER 5A",
+            topicIndex = 0,
+            dateLabel = "04/12",
+            topicText = "Scratch broadcast events & homework sheet",
+            savedAtMillis = 1_700_000_005_000L
+        )
+        val recentEdit = state.mostRecentNotesTabDraft()
+        assertTrue(recentEdit is RecoverableNotesDraft.Edit)
+        assertEquals("Scratch broadcast events & homework sheet", recentEdit?.previewText)
+        assertEquals("Scratch broadcast events & homework sheet", state.getEditDraft("COMPUTER 5A", 0)?.topicText)
+        assertNull(state.getEditDraft("COMPUTER 5A", 1))
+
+        // 3. Auto-save period-sheet drafts and verify cap of latest 15 drafts
+        for (i in 1..18) {
+            state = NotesDraftStore.applySavePeriodDraft(
+                current = state,
+                dateIso = "2026-12-%02d".format(i),
+                periodIndex = 1,
+                noteText = "Lab note $i",
+                topicText = "Topic $i",
+                savedAtMillis = 1_700_000_010_000L + (i * 1_000L)
+            )
+        }
+        assertEquals(15, state.periodDrafts.size)
+        assertNull(state.getPeriodDraft("2026-12-01", 1))
+        assertEquals("Topic 18", state.getPeriodDraft("2026-12-18", 1)?.topicText)
+
+        // 4. Moshi JSON serialization round-trip preserves all draft types faithfully
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(NotesDraftStoreState::class.java)
+        val restored = adapter.fromJson(adapter.toJson(state))
+        assertNotNull(restored)
+        assertEquals(state, restored)
+
+        // 5. Clearing drafts & blanking text removes entries cleanly
+        state = NotesDraftStore.applyClearAddDraft(state, "ART 2B")
+        assertNull(state.getAddDraft("ART 2B"))
+        state = NotesDraftStore.applySaveAddDraft(state, null, "COMPUTER 5A", "   ", 1_700_000_050_000L)
+        assertNull(state.getAddDraft(null))
+        state = NotesDraftStore.applyClearPeriodDraft(state, "2026-12-18", 1)
+        assertNull(state.getPeriodDraft("2026-12-18", 1))
+
+        // 6. Timestamp formatter outputs non-empty strings for 12h and 24h modes
+        assertTrue(NotesDraftStore.formatDraftTimestamp(1_700_000_005_000L, use24h = true).isNotEmpty())
+        assertTrue(NotesDraftStore.formatDraftTimestamp(1_700_000_005_000L, use24h = false).isNotEmpty())
+        assertEquals("", NotesDraftStore.formatDraftTimestamp(0L, use24h = true))
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

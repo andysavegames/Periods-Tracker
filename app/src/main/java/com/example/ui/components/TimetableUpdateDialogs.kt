@@ -1,0 +1,581 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.domain.ScheduleEngine
+import com.example.domain.TimetableGridParseResult
+import com.example.model.DefaultSeedData
+import com.example.ui.theme.BusYellow
+import com.example.ui.theme.BusYellowDarkInk
+import com.example.ui.theme.NavyHero
+import com.example.ui.theme.NavyHeroTop
+import com.example.ui.theme.WeekCellClassDark
+import com.example.ui.theme.WeekCellClassLight
+import com.example.ui.theme.WeekCellFreeDark
+import com.example.ui.theme.WeekCellFreeLight
+import com.example.ui.theme.WeekDayColBgDark
+import com.example.ui.theme.WeekDayColBgLight
+import com.example.ui.theme.WeekGridBorderDark
+import com.example.ui.theme.WeekGridBorderLight
+import com.example.ui.theme.WeekGridOuterBorderDark
+import com.example.ui.theme.WeekGridOuterBorderLight
+
+private val PREVIEW_DAYS = listOf(
+    1 to "Mon",
+    2 to "Tue",
+    3 to "Wed",
+    4 to "Thu",
+    5 to "Fri",
+    6 to "Sat"
+)
+
+@Composable
+fun PasteTimetableTextDialog(
+    onDismiss: () -> Unit,
+    onParse: (String) -> Unit
+) {
+    var pastedText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Paste weekly timetable text",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Paste Mon–Sat rows separated by commas, tabs, or pipes (use \"-\" for free periods; any LUNCH column is skipped automatically).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = pastedText,
+                    onValueChange = { pastedText = it },
+                    label = { Text("Weekly timetable text") },
+                    placeholder = {
+                        Text(
+                            "Mon: -, COMPUTER 5A, ART 2B, COMPUTER 3A, -, COMPUTER 4A, ART 1B, LIBRARY 5A\n" +
+                                "Tue: COMPUTER 3B, COMPUTER 4B, LIBRARY 5B, COMPUTER 5B, -, ART 2B, -, VE 6A"
+                        )
+                    },
+                    minLines = 6,
+                    maxLines = 9,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("paste_timetable_text_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onParse(pastedText) },
+                enabled = pastedText.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BusYellow,
+                    contentColor = BusYellowDarkInk
+                ),
+                modifier = Modifier.testTag("paste_timetable_parse_button")
+            ) {
+                Text("Review grid", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/**
+ * Full-width editable 6x8 review modal shown after scanning a printed timetable photo offline
+ * or pasting timetable text. Teachers can tap any cell to fix handwritten corrections before
+ * replacing their weekly schedule.
+ */
+@Composable
+fun ParsedTimetableReviewDialog(
+    result: TimetableGridParseResult,
+    onDismiss: () -> Unit,
+    onApply: (grid: Map<String, List<String>>, updatedTeacherName: String?) -> Unit
+) {
+    val editableGrid = remember(result) {
+        mutableStateMapOf<Int, List<String>>().apply {
+            for (dayNum in 1..6) {
+                val src = result.grid[dayNum.toString()].orEmpty()
+                put(dayNum, List(8) { idx -> src.getOrNull(idx)?.trim().orEmpty() })
+            }
+        }
+    }
+
+    var editingCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var applyDetectedTitle by remember(result) { mutableStateOf(false) }
+
+    val totalClasses = (1..6).sumOf { dayNum ->
+        editableGrid[dayNum].orEmpty().count { it.isNotBlank() }
+    }
+
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val gridLineColor = if (isDark) WeekGridBorderDark else WeekGridBorderLight
+    val outerBorderColor = if (isDark) WeekGridOuterBorderDark else WeekGridOuterBorderLight
+    val classCellBg = if (isDark) WeekCellClassDark else WeekCellClassLight
+    val freeCellBg = if (isDark) WeekCellFreeDark else WeekCellFreeLight
+    val dayColBg = if (isDark) WeekDayColBgDark else WeekDayColBgLight
+
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .heightIn(max = 680.dp)
+                .testTag("parsed_timetable_review_dialog")
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                // Navy Header Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NavyHero)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Review weekly timetable",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "$totalClasses classes detected  •  Tap any cell to edit",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BusYellow
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close preview",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                // Scrollable body
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(vScroll)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (result.warnings.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = result.warnings.joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                    }
+
+                    // Editable 6x8 High-Contrast Table with sticky Day column
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = freeCellBg,
+                        border = BorderStroke(1.5.dp, outerBorderColor),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            // Left sticky Day column
+                            Column(modifier = Modifier.width(54.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .background(NavyHeroTop),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "DAY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BusYellow
+                                    )
+                                }
+                                HorizontalDivider(thickness = 1.5.dp, color = outerBorderColor)
+                                PREVIEW_DAYS.forEachIndexed { idx, (_, label) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .background(dayColBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    if (idx < PREVIEW_DAYS.lastIndex) {
+                                        HorizontalDivider(thickness = 1.dp, color = gridLineColor)
+                                    }
+                                }
+                            }
+
+                            VerticalDivider(thickness = 1.5.dp, color = outerBorderColor)
+
+                            // Right horizontally scrollable Periods I..VIII
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(hScroll)
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .background(NavyHero)
+                                    ) {
+                                        DefaultSeedData.ROMAN_PERIODS.forEachIndexed { pIdx, roman ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(98.dp)
+                                                    .fillMaxHeight(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Per $roman",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BusYellow
+                                                )
+                                            }
+                                            if (pIdx < 7) {
+                                                VerticalDivider(
+                                                    thickness = 1.dp,
+                                                    color = Color.White.copy(alpha = 0.22f)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(thickness = 1.5.dp, color = outerBorderColor)
+
+                                    PREVIEW_DAYS.forEachIndexed { dayIdx, (dayNum, _) ->
+                                        val row = editableGrid[dayNum].orEmpty()
+                                        Row(modifier = Modifier.height(64.dp)) {
+                                            for (pIdx in 0 until 8) {
+                                                val raw = row.getOrNull(pIdx).orEmpty()
+                                                val parsed = ScheduleEngine.parsePeriodText(raw)
+                                                val isFree = parsed.isFree
+
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(98.dp)
+                                                        .fillMaxHeight()
+                                                        .background(if (isFree) freeCellBg else classCellBg)
+                                                        .clickable { editingCell = dayNum to pIdx }
+                                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                        .testTag("preview_cell_${dayNum}_$pIdx")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Edit,
+                                                        contentDescription = "Edit cell",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .size(11.dp)
+                                                    )
+                                                    Column(
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        verticalArrangement = Arrangement.Center,
+                                                        horizontalAlignment = Alignment.CenterHorizontally
+                                                    ) {
+                                                        if (isFree) {
+                                                            Text(
+                                                                text = "Free",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontStyle = FontStyle.Italic,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                            )
+                                                        } else {
+                                                            Text(
+                                                                text = parsed.subject,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                textAlign = TextAlign.Center
+                                                            )
+                                                            parsed.className?.let { cls ->
+                                                                Spacer(modifier = Modifier.height(3.dp))
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(5.dp),
+                                                                    color = BusYellow
+                                                                ) {
+                                                                    Text(
+                                                                        text = cls,
+                                                                        fontSize = 10.sp,
+                                                                        fontWeight = FontWeight.ExtraBold,
+                                                                        color = BusYellowDarkInk,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if (pIdx < 7) {
+                                                    VerticalDivider(thickness = 1.dp, color = gridLineColor)
+                                                }
+                                            }
+                                        }
+
+                                        if (dayIdx < PREVIEW_DAYS.lastIndex) {
+                                            HorizontalDivider(thickness = 1.dp, color = gridLineColor)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional detected header title toggle
+                    if (!result.detectedHeaderTitle.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { applyDetectedTitle = !applyDetectedTitle }
+                        ) {
+                            Checkbox(
+                                checked = applyDetectedTitle,
+                                onCheckedChange = { applyDetectedTitle = it }
+                            )
+                            Text(
+                                text = "Also set header title to \"${result.detectedHeaderTitle}\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Replaces Mon–Sat weekly period slots only. Your class notes, bell timings, and holidays stay untouched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider()
+
+                // Action footer
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val finalMap = (1..6).associate { dayNum ->
+                                dayNum.toString() to editableGrid[dayNum].orEmpty()
+                            }
+                            val newTitle = if (applyDetectedTitle) result.detectedHeaderTitle else null
+                            onApply(finalMap, newTitle)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BusYellow,
+                            contentColor = BusYellowDarkInk
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("parsed_timetable_apply_button")
+                    ) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Apply timetable", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    // Inline quick cell-edit dialog for fixing handwritten pen corrections (e.g. LIBRARY 3A -> LIBRARY 3B)
+    editingCell?.let { (dayNum, pIdx) ->
+        val dayName = PREVIEW_DAYS.firstOrNull { it.first == dayNum }?.second ?: "Day $dayNum"
+        val roman = DefaultSeedData.ROMAN_PERIODS.getOrElse(pIdx) { "${pIdx + 1}" }
+        val currentVal = editableGrid[dayNum]?.getOrNull(pIdx).orEmpty()
+        var draft by remember(dayNum, pIdx, currentVal) { mutableStateOf(currentVal) }
+
+        AlertDialog(
+            onDismissRequest = { editingCell = null },
+            title = {
+                Text(
+                    text = "$dayName  •  Period $roman",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text("Subject & class (leave blank for Free)") },
+                        placeholder = { Text("e.g., LIBRARY 3B") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("preview_cell_edit_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val updatedRow = editableGrid[dayNum].orEmpty().toMutableList().apply {
+                            while (size < 8) add("")
+                            this[pIdx] = draft.trim()
+                        }
+                        editableGrid[dayNum] = updatedRow
+                        editingCell = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BusYellow,
+                        contentColor = BusYellowDarkInk
+                    ),
+                    modifier = Modifier.testTag("preview_cell_edit_save_button")
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (currentVal.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                val updatedRow = editableGrid[dayNum].orEmpty().toMutableList().apply {
+                                    while (size < 8) add("")
+                                    this[pIdx] = ""
+                                }
+                                editableGrid[dayNum] = updatedRow
+                                editingCell = null
+                            }
+                        ) {
+                            Text("Mark Free")
+                        }
+                    }
+                    TextButton(onClick = { editingCell = null }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+}

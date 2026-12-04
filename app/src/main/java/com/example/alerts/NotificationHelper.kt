@@ -129,18 +129,24 @@ object NotificationHelper {
         NotificationManagerCompat.from(context).notify(notificationId, builder.build())
     }
 
-    fun updateOngoingNotification(
-        context: Context,
+    data class OngoingNotificationContent(
+        val title: String,
+        val subtitle: String,
+        val inboxLines: List<String>,
+        val chronometerTargetMs: Long?,
+        val summaryText: String?,
+        val isMutedToday: Boolean
+    )
+
+    /**
+     * Builds the collapsed and expanded content for the live ongoing notification.
+     * Kept pure so JVM unit tests can assert that the current class is shown only once
+     * (in the header) while expanded inbox lines display the time window, notes/topics, and Up Next.
+     */
+    fun buildOngoingNotificationContent(
         data: AppData,
         now: LocalDateTime = LocalDateTime.now()
-    ) {
-        val manager = NotificationManagerCompat.from(context)
-        if (!data.ongoing || !hasNotificationPermission(context)) {
-            manager.cancel(ONGOING_NOTIFICATION_ID)
-            return
-        }
-        ensureChannels(context)
-
+    ): OngoingNotificationContent {
         val live = ScheduleEngine.evaluateLiveState(data, now)
         val mutedTag = if (live.isMutedToday) " (Muted)" else ""
 
@@ -170,14 +176,14 @@ object NotificationHelper {
             is LiveSchedulePhase.NoSchool -> {
                 title = "No school today$mutedTag"
                 subtitle = phase.nextSchoolDay?.formattedSummary ?: "Enjoy your day off"
-                inboxLines.add("Status: ${phase.reason ?: "Holiday"}")
-                phase.nextSchoolDay?.let { inboxLines.add("Next school day: ${it.formattedSummary}") }
+                inboxLines.add("Status:  ${phase.reason ?: "Holiday"}")
+                phase.nextSchoolDay?.let { inboxLines.add("Next school day:  ${it.formattedSummary}") }
             }
             is LiveSchedulePhase.BeforeSchool -> {
                 title = "School starts soon$mutedTag"
                 subtitle = upNextCompactLine ?: "First up: ${phase.firstSlotLabel} at ${ScheduleEngine.formatMinutesClock(phase.firstSlot.s, data.h24)}"
                 chronometerTargetMs = phase.targetMillis
-                inboxLines.add("Starts at: ${ScheduleEngine.formatMinutesClock(phase.firstSlot.s, data.h24)}")
+                inboxLines.add("Starts at:  ${ScheduleEngine.formatMinutesClock(phase.firstSlot.s, data.h24)}")
             }
             is LiveSchedulePhase.InSlot -> {
                 chronometerTargetMs = phase.targetMillis
@@ -194,28 +200,22 @@ object NotificationHelper {
 
                 subtitle = upNextCompactLine ?: "Last slot of the day  •  Ends ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
 
-                val nowDetail = if (phase.isActiveClass) {
-                    val cls = phase.parsedPeriod?.className?.let { "  →  Class $it" }.orEmpty()
-                    "Now:  ${phase.slotDisplayName}  •  ${phase.parsedPeriod?.subject}$cls  •  $range"
-                } else if (phase.parsedPeriod?.isFree == true) {
-                    "Now:  ${phase.slotDisplayName}  •  Free period  •  $range"
-                } else {
-                    "Now:  ${phase.slotDisplayName}  •  $range"
-                }
-                inboxLines.add(nowDetail)
-                phase.note?.let { inboxLines.add("Note: $it") }
-                phase.lastTopic?.let { inboxLines.add("Last topic: ${it.t} (${it.d})") }
+                // Header (BigContentTitle) already displays the active period & class once;
+                // show only the period time window, optional reminder/topic, and Up Next below.
+                inboxLines.add("Time:  $range")
+                phase.note?.let { inboxLines.add("Note:  $it") }
+                phase.lastTopic?.let { inboxLines.add("Last topic:  ${it.t} (${it.d})") }
             }
             is LiveSchedulePhase.BetweenSlots -> {
                 chronometerTargetMs = phase.targetMillis
                 title = "NOW:  Break$mutedTag"
                 subtitle = upNextCompactLine ?: "Next: ${ScheduleEngine.slotDisplayName(phase.nextSlot)}"
-                inboxLines.add("Break until ${ScheduleEngine.formatMinutesClock(phase.nextSlot.s, data.h24)}")
+                inboxLines.add("Break until  ${ScheduleEngine.formatMinutesClock(phase.nextSlot.s, data.h24)}")
             }
             is LiveSchedulePhase.SchoolOver -> {
                 title = "School over$mutedTag"
                 subtitle = phase.nextSchoolDay?.formattedSummary ?: "Done for the day"
-                phase.nextSchoolDay?.let { inboxLines.add("Next school day: ${it.formattedSummary}") }
+                phase.nextSchoolDay?.let { inboxLines.add("Next school day:  ${it.formattedSummary}") }
             }
         }
 
@@ -233,6 +233,31 @@ object NotificationHelper {
                 }
             }
         }
+
+        val activeSchedule = ScheduleEngine.effectiveScheduleNameForDate(data, now.toLocalDate())
+        return OngoingNotificationContent(
+            title = title,
+            subtitle = subtitle,
+            inboxLines = inboxLines,
+            chronometerTargetMs = chronometerTargetMs,
+            summaryText = activeSchedule,
+            isMutedToday = live.isMutedToday
+        )
+    }
+
+    fun updateOngoingNotification(
+        context: Context,
+        data: AppData,
+        now: LocalDateTime = LocalDateTime.now()
+    ) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!data.ongoing || !hasNotificationPermission(context)) {
+            manager.cancel(ONGOING_NOTIFICATION_ID)
+            return
+        }
+        ensureChannels(context)
+
+        val content = buildOngoingNotificationContent(data, now)
 
         // Tapping notification body jumps directly to today's Day schedule
         val openDayIntent = Intent(context, MainActivity::class.java).apply {
@@ -279,19 +304,18 @@ object NotificationHelper {
             muteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val muteLabel = if (live.isMutedToday) "Unmute today" else "Mute today"
+        val muteLabel = if (content.isMutedToday) "Unmute today" else "Mute today"
 
-        val inboxStyle = NotificationCompat.InboxStyle().setBigContentTitle(title)
-        inboxLines.forEach { line -> inboxStyle.addLine(line) }
-        val activeSchedule = ScheduleEngine.effectiveScheduleNameForDate(data, now.toLocalDate())
-        if (activeSchedule != null) {
-            inboxStyle.setSummaryText(activeSchedule)
+        val inboxStyle = NotificationCompat.InboxStyle().setBigContentTitle(content.title)
+        content.inboxLines.forEach { line -> inboxStyle.addLine(line) }
+        if (content.summaryText != null) {
+            inboxStyle.setSummaryText(content.summaryText)
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING_STATUS)
             .setSmallIcon(R.drawable.ic_bell_notification)
-            .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentTitle(content.title)
+            .setContentText(content.subtitle)
             .setStyle(inboxStyle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -303,9 +327,10 @@ object NotificationHelper {
             .addAction(0, "Note / Topic", notePending)
             .addAction(0, muteLabel, mutePending)
 
-        if (chronometerTargetMs != null && chronometerTargetMs > System.currentTimeMillis()) {
+        val targetMs = content.chronometerTargetMs
+        if (targetMs != null && targetMs > System.currentTimeMillis()) {
             builder
-                .setWhen(chronometerTargetMs)
+                .setWhen(targetMs)
                 .setShowWhen(true)
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)

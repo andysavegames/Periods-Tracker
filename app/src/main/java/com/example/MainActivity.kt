@@ -18,6 +18,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.FileProvider
+import java.io.File
+import java.time.LocalDate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,10 +87,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alerts.AlertScheduler
 import com.example.alerts.DeepLinkActions
 import com.example.alerts.NotificationHelper
+import com.example.domain.ModularBackupArchiver
 import com.example.domain.ScheduleEngine
 import com.example.ui.AppTab
 import com.example.ui.PeriodTimerViewModel
+import com.example.ui.components.ParsedTimetableReviewDialog
 import com.example.ui.components.PeriodEditSheet
+import com.example.ui.components.SelectiveBackupImportDialog
 import com.example.ui.screens.DayScreen
 import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.NowScreen
@@ -155,8 +161,14 @@ private fun PeriodTimerAppShell(
     val lastImportResult by viewModel.lastImportResult.collectAsStateWithLifecycle()
     val isScanningBellImage by viewModel.isScanningBellImage.collectAsStateWithLifecycle()
     val pendingBellParse by viewModel.pendingBellParse.collectAsStateWithLifecycle()
+    val isScanningTimetableImage by viewModel.isScanningTimetableImage.collectAsStateWithLifecycle()
+    val pendingTimetableParse by viewModel.pendingTimetableParse.collectAsStateWithLifecycle()
+    val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
+    val draftState by viewModel.draftState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingSaveLabel by remember { mutableStateOf("File") }
 
     // Track permission status and refresh when returning from system settings
     var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
@@ -210,6 +222,93 @@ private fun PeriodTimerAppShell(
         if (uri != null) {
             viewModel.scanBellNoticeImage(uri)
         }
+    }
+
+    // Zero-permission Android Photo Picker for scanning printed weekly timetable photos offline
+    val timetablePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.scanTimetableImage(uri)
+        }
+    }
+
+    // Zero-permission Storage Access Framework launchers for saving TXT, PDF, and ZIP files
+    fun writePendingBytesToUri(uri: Uri?) {
+        val bytes = pendingSaveBytes
+        val label = pendingSaveLabel
+        pendingSaveBytes = null
+        if (uri != null && bytes != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                } ?: error("Unable to open destination file.")
+            }.onSuccess {
+                viewModel.showMessage("$label saved successfully.")
+            }.onFailure { err ->
+                viewModel.showMessage("Could not save file: ${err.message}")
+            }
+        }
+    }
+
+    val saveTxtDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri -> writePendingBytesToUri(uri) }
+
+    val savePdfDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri -> writePendingBytesToUri(uri) }
+
+    val saveZipDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri -> writePendingBytesToUri(uri) }
+
+    val saveBinaryExportAction: (String, String, ByteArray, String) -> Unit = { fileName, mimeType, bytes, label ->
+        pendingSaveBytes = bytes
+        pendingSaveLabel = label
+        when (mimeType) {
+            "application/pdf" -> savePdfDocumentLauncher.launch(fileName)
+            "application/zip" -> saveZipDocumentLauncher.launch(fileName)
+            else -> saveTxtDocumentLauncher.launch(fileName)
+        }
+    }
+
+    val shareBinaryExportAction: (String, String, String, ByteArray) -> Unit = { fileName, mimeType, subject, bytes ->
+        runCatching {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val outFile = File(exportDir, safeName)
+            outFile.writeBytes(bytes)
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile
+            )
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, subject))
+        }.onFailure { err ->
+            viewModel.showMessage("Could not share file: ${err.message}")
+        }
+    }
+
+    val launchTimetablePhotoScan: () -> Unit = {
+        timetablePhotoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    val sharePlainTextAction: (String, String) -> Unit = { subject, content ->
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, content)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share class notes"))
     }
 
     LaunchedEffect(snackbarMessage) {
@@ -342,9 +441,12 @@ private fun PeriodTimerAppShell(
                         AppTab.WEEK -> WeekScreen(
                             appData = appData,
                             today = now.toLocalDate(),
+                            isScanningTimetableImage = isScanningTimetableImage,
                             onTapCell = { dayNum, periodIdx ->
                                 viewModel.openWeekCellEditor(dayNum, periodIdx)
-                            }
+                            },
+                            onScanTimetablePhoto = launchTimetablePhotoScan,
+                            onParseTimetableText = viewModel::parseTimetableText
                         )
 
                         AppTab.NOTES -> NotesScreen(
@@ -352,7 +454,27 @@ private fun PeriodTimerAppShell(
                             today = now.toLocalDate(),
                             onAddTopic = viewModel::addClassTopic,
                             onUpdateTopic = viewModel::updateClassTopic,
-                            onDeleteTopic = viewModel::deleteClassTopic
+                            onDeleteTopic = viewModel::deleteClassTopic,
+                            onDeleteSelectedTopics = viewModel::deleteSelectedClassTopics,
+                            onHideGrade = viewModel::hideNoteGrade,
+                            onUnhideGrade = viewModel::unhideNoteGrade,
+                            onHideSection = viewModel::hideNoteSection,
+                            onUnhideSection = viewModel::unhideNoteSection,
+                            onHideSubject = viewModel::hideNoteSubject,
+                            onUnhideSubject = viewModel::unhideNoteSubject,
+                            onHideKey = viewModel::hideNoteKey,
+                            onUnhideKey = viewModel::unhideNoteKey,
+                            onUnhideAllNotes = viewModel::unhideAllNotes,
+                            onSaveExportFile = { suggestedFileName, mimeType, bytes ->
+                                saveBinaryExportAction(suggestedFileName, mimeType, bytes, "Class notes")
+                            },
+                            onShareExportFile = shareBinaryExportAction,
+                            onShareNotesText = sharePlainTextAction,
+                            draftState = draftState,
+                            onAutoSaveAddDraft = viewModel::autoSaveAddNoteDraft,
+                            onClearAddDraft = viewModel::clearAddNoteDraft,
+                            onAutoSaveEditDraft = viewModel::autoSaveEditNoteDraft,
+                            onClearEditDraft = viewModel::clearEditNoteDraft
                         )
 
                         AppTab.SETTINGS -> SettingsScreen(
@@ -360,6 +482,7 @@ private fun PeriodTimerAppShell(
                             lastImportResult = lastImportResult,
                             isScanningBellImage = isScanningBellImage,
                             pendingBellParse = pendingBellParse,
+                            isScanningTimetableImage = isScanningTimetableImage,
                             onUpdateSettings = viewModel::updateSettings,
                             onSaveBellSchedule = viewModel::saveBellSchedule,
                             onCreateBellScheduleCopy = viewModel::createBellScheduleCopy,
@@ -373,6 +496,8 @@ private fun PeriodTimerAppShell(
                             onParseBellNoticeText = viewModel::parseBellNoticeText,
                             onApplyParsedBellSchedule = viewModel::applyParsedBellSchedule,
                             onDismissPendingBellParse = viewModel::dismissPendingBellParse,
+                            onScanTimetablePhoto = launchTimetablePhotoScan,
+                            onParseTimetableText = viewModel::parseTimetableText,
                             onAddHolidayRange = viewModel::addHolidayRange,
                             onRemoveHolidayRange = viewModel::removeHolidayRange,
                             onPickSpreadsheetFile = {
@@ -387,10 +512,37 @@ private fun PeriodTimerAppShell(
                                     )
                                 )
                             },
+                            onSaveModularBackupZip = { selectedModules ->
+                                runCatching {
+                                    val bytes = viewModel.createModularBackupZipBytes(selectedModules)
+                                    val fileName = ModularBackupArchiver.suggestedBackupZipFileName(LocalDate.now())
+                                    saveBinaryExportAction(fileName, "application/zip", bytes, "Backup archive (.zip)")
+                                }.onFailure { err ->
+                                    viewModel.showMessage("Could not build backup: ${err.message}")
+                                }
+                            },
+                            onShareModularBackupZip = { selectedModules ->
+                                runCatching {
+                                    val bytes = viewModel.createModularBackupZipBytes(selectedModules)
+                                    val fileName = ModularBackupArchiver.suggestedBackupZipFileName(LocalDate.now())
+                                    shareBinaryExportAction(fileName, "application/zip", "Period Timer Backup", bytes)
+                                }.onFailure { err ->
+                                    viewModel.showMessage("Could not build backup: ${err.message}")
+                                }
+                            },
                             onCopyAndShareBackup = copyBackupAction,
-                            onRestoreBackupJson = viewModel::restoreBackupFromJson,
+                            onRestoreBackupJson = viewModel::inspectBackupFromPastedJson,
                             onPickBackupFile = {
-                                backupJsonPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                backupJsonPicker.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/json",
+                                        "text/plain",
+                                        "application/octet-stream",
+                                        "*/*"
+                                    )
+                                )
                             },
                             onResetTimetable = viewModel::resetToOriginalTimetable,
                             onShowMessage = viewModel::showMessage
@@ -417,9 +569,17 @@ private fun PeriodTimerAppShell(
 
     // Period edit bottom sheet
     editTarget?.let { target ->
+        val dateIso = ScheduleEngine.isoDate(target.date)
         PeriodEditSheet(
             appData = appData,
             target = target,
+            initialDraft = draftState.getPeriodDraft(dateIso, target.periodIndex),
+            onAutoSaveDraft = { noteText, topicText ->
+                viewModel.autoSavePeriodSheetDraft(target.date, target.periodIndex, noteText, topicText)
+            },
+            onClearDraft = {
+                viewModel.clearPeriodSheetDraft(target.date, target.periodIndex)
+            },
             onDismiss = viewModel::dismissPeriodEditor,
             onSave = { newText, permanent, note, newTopic ->
                 viewModel.savePeriodEdit(target.date, target.periodIndex, newText, permanent, note, newTopic)
@@ -435,6 +595,28 @@ private fun PeriodTimerAppShell(
             },
             onDone = { effectiveText, note, newTopic ->
                 viewModel.saveNoteAndTopicDone(target.date, target.periodIndex, effectiveText, note, newTopic)
+            }
+        )
+    }
+
+    // Editable 6x8 weekly timetable preview dialog (from photo OCR or pasted text)
+    pendingTimetableParse?.let { parsed ->
+        ParsedTimetableReviewDialog(
+            result = parsed,
+            onDismiss = viewModel::dismissPendingTimetableParse,
+            onApply = { editedGrid, detectedTitle ->
+                viewModel.applyScannedWeeklyTimetable(editedGrid, detectedTitle)
+            }
+        )
+    }
+
+    // Selective Modular ZIP / JSON Backup Import Dialog
+    pendingBackupImport?.let { archive ->
+        SelectiveBackupImportDialog(
+            archive = archive,
+            onDismiss = viewModel::dismissPendingBackupImport,
+            onConfirmImport = { selectedModules, notesMode ->
+                viewModel.confirmSelectiveBackupImport(selectedModules, notesMode)
             }
         )
     }

@@ -33,21 +33,31 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.NotesDraftStore
+import com.example.data.PeriodSheetDraft
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.model.DefaultSeedData
 import com.example.ui.PeriodEditTarget
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
+import kotlinx.coroutines.delay
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -56,6 +66,9 @@ import java.util.Locale
 fun PeriodEditSheet(
     appData: AppData,
     target: PeriodEditTarget,
+    initialDraft: PeriodSheetDraft? = null,
+    onAutoSaveDraft: (noteText: String, topicText: String) -> Unit = { _, _ -> },
+    onClearDraft: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (newText: String, permanent: Boolean, note: String, newTopic: String) -> Unit,
     onMarkFree: (permanent: Boolean, note: String) -> Unit,
@@ -63,6 +76,7 @@ fun PeriodEditSheet(
     onUndoDayChange: () -> Unit,
     onDone: (effectiveText: String, note: String, newTopic: String) -> Unit
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val initialText = remember(appData, target) {
         ScheduleEngine.effectivePeriodText(appData, target.date, target.periodIndex)
@@ -72,11 +86,84 @@ fun PeriodEditSheet(
     }
     val isEdited = ScheduleEngine.isPeriodEdited(appData, target.date, target.periodIndex)
 
+    val hasRestorableDraft = remember(target) {
+        initialDraft != null && (
+            (initialDraft.noteText.isNotEmpty() && initialDraft.noteText != initialNote) ||
+                initialDraft.topicText.isNotBlank()
+            )
+    }
+
     var periodText by remember(target, initialText) { mutableStateOf(initialText) }
     var permanent by remember(target) { mutableStateOf(target.defaultPermanent) }
-    var noteText by remember(target, initialNote) { mutableStateOf(initialNote) }
-    var topicInput by remember(target) { mutableStateOf("") }
+    var noteText by remember(target) {
+        mutableStateOf(
+            if (hasRestorableDraft && initialDraft!!.noteText.isNotEmpty()) initialDraft.noteText else initialNote
+        )
+    }
+    var topicInput by remember(target) {
+        mutableStateOf(if (hasRestorableDraft) initialDraft!!.topicText else "")
+    }
+    var lastPersistedNote by remember(target) { mutableStateOf(noteText) }
+    var lastPersistedTopic by remember(target) { mutableStateOf(topicInput) }
+    var savedAtMillis by remember(target) {
+        mutableLongStateOf(if (hasRestorableDraft) initialDraft!!.savedAtMillis else 0L)
+    }
+    var isRestored by remember(target) { mutableStateOf(hasRestorableDraft) }
+    var suppressDisposeFlush by remember(target) { mutableStateOf(false) }
     var swapDropdownExpanded by remember { mutableStateOf(false) }
+
+    val hasUnsavedDraftChanges = noteText != initialNote || topicInput.isNotBlank()
+    val isDraftDirty = noteText != lastPersistedNote || topicInput != lastPersistedTopic
+
+    fun flushDraftNow() {
+        if (suppressDisposeFlush) return
+        if (!hasUnsavedDraftChanges) {
+            if (savedAtMillis > 0L || lastPersistedNote != initialNote || lastPersistedTopic.isNotBlank()) {
+                onClearDraft()
+            }
+            lastPersistedNote = noteText
+            lastPersistedTopic = topicInput
+            savedAtMillis = 0L
+            isRestored = false
+        } else {
+            onAutoSaveDraft(noteText, topicInput)
+            lastPersistedNote = noteText
+            lastPersistedTopic = topicInput
+            savedAtMillis = System.currentTimeMillis()
+            isRestored = false
+        }
+    }
+
+    val latestFlush by rememberUpdatedState { flushDraftNow() }
+    val latestIsDirty by rememberUpdatedState(isDraftDirty)
+
+    LaunchedEffect(noteText, topicInput) {
+        if (!isDraftDirty) return@LaunchedEffect
+        delay(NotesDraftStore.AUTO_SAVE_DEBOUNCE_MS)
+        flushDraftNow()
+    }
+
+    LaunchedEffect(target) {
+        while (true) {
+            delay(NotesDraftStore.AUTO_SAVE_PERIODIC_MS)
+            if (latestIsDirty) {
+                latestFlush()
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, target) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (latestIsDirty) latestFlush()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (latestIsDirty) latestFlush()
+        }
+    }
 
     val roman = DefaultSeedData.ROMAN_PERIODS.getOrElse(target.periodIndex) { "${target.periodIndex + 1}" }
     val weekdayName = target.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
@@ -86,7 +173,10 @@ fun PeriodEditSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (isDraftDirty) flushDraftNow()
+            onDismiss()
+        },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
@@ -149,8 +239,14 @@ fun PeriodEditSheet(
             ) {
                 Button(
                     onClick = {
+                        suppressDisposeFlush = true
+                        onClearDraft()
                         onSave(periodText, permanent, noteText, topicInput)
                         topicInput = ""
+                        lastPersistedNote = noteText
+                        lastPersistedTopic = ""
+                        savedAtMillis = 0L
+                        isRestored = false
                     },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -167,6 +263,8 @@ fun PeriodEditSheet(
 
                 OutlinedButton(
                     onClick = {
+                        suppressDisposeFlush = true
+                        onClearDraft()
                         periodText = ""
                         onMarkFree(permanent, noteText)
                     },
@@ -230,6 +328,8 @@ fun PeriodEditSheet(
                 if (isEdited) {
                     TextButton(
                         onClick = {
+                            suppressDisposeFlush = true
+                            onClearDraft()
                             onUndoDayChange()
                             onDismiss()
                         },
@@ -247,7 +347,10 @@ fun PeriodEditSheet(
             // One-day note field
             OutlinedTextField(
                 value = noteText,
-                onValueChange = { noteText = it },
+                onValueChange = {
+                    suppressDisposeFlush = false
+                    noteText = it
+                },
                 label = { Text("Note for this day (optional)") },
                 placeholder = { Text("e.g., Bring lab keys") },
                 maxLines = 2,
@@ -259,7 +362,10 @@ fun PeriodEditSheet(
             // Topic covered field
             OutlinedTextField(
                 value = topicInput,
-                onValueChange = { topicInput = it },
+                onValueChange = {
+                    suppressDisposeFlush = false
+                    topicInput = it
+                },
                 label = { Text("Topic covered today") },
                 placeholder = {
                     Text(
@@ -272,6 +378,25 @@ fun PeriodEditSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("edit_topic_covered_input")
+            )
+
+            // Live draft auto-save indicator & one-tap discard
+            DraftAutoSaveStatusRow(
+                isRestored = isRestored,
+                isDirty = isDraftDirty && hasUnsavedDraftChanges,
+                savedAtMillis = savedAtMillis,
+                use24h = appData.h24,
+                hasDraft = hasUnsavedDraftChanges,
+                onDiscardDraft = {
+                    noteText = initialNote
+                    topicInput = ""
+                    lastPersistedNote = initialNote
+                    lastPersistedTopic = ""
+                    savedAtMillis = 0L
+                    isRestored = false
+                    onClearDraft()
+                },
+                testTagPrefix = "period_sheet_draft"
             )
 
             // Latest 3 topics for this class key
@@ -307,6 +432,8 @@ fun PeriodEditSheet(
             // Done button (persists note & logs topic if typed, plus saves any text edit if changed)
             Button(
                 onClick = {
+                    suppressDisposeFlush = true
+                    onClearDraft()
                     val trimmedNew = periodText.trim()
                     if (trimmedNew != initialText.trim()) {
                         onSave(periodText, permanent, noteText, topicInput)

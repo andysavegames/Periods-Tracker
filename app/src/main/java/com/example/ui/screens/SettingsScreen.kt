@@ -23,10 +23,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.RestartAlt
@@ -36,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,16 +64,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.SpreadsheetImportResult
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.ui.components.AddHolidayRangeDialog
 import com.example.ui.components.BellScheduleEditorCard
+import com.example.ui.components.CreateModularBackupDialog
 import com.example.ui.components.ParsedBellReviewDialog
+import com.example.ui.components.PasteTimetableTextDialog
 import com.example.ui.components.RestoreBackupDialog
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
+import com.example.ui.theme.NavyHero
 import com.example.widget.PeriodWidgetMediumProvider
 import com.example.widget.PeriodWidgetSmallProvider
 import java.time.LocalDate
@@ -81,6 +89,7 @@ fun SettingsScreen(
     lastImportResult: SpreadsheetImportResult?,
     isScanningBellImage: Boolean,
     pendingBellParse: BellNoticeParseResult?,
+    isScanningTimetableImage: Boolean,
     onUpdateSettings: ((AppData) -> AppData) -> Unit,
     onSaveBellSchedule: (String?, List<BellSlot>) -> Unit,
     onCreateBellScheduleCopy: (String, List<BellSlot>) -> Unit,
@@ -90,9 +99,13 @@ fun SettingsScreen(
     onParseBellNoticeText: (String) -> Unit,
     onApplyParsedBellSchedule: (String?, List<BellSlot>, Boolean) -> Unit,
     onDismissPendingBellParse: () -> Unit,
+    onScanTimetablePhoto: () -> Unit,
+    onParseTimetableText: (String) -> Unit,
     onAddHolidayRange: (String, LocalDate, LocalDate) -> Unit,
     onRemoveHolidayRange: (Int) -> Unit,
     onPickSpreadsheetFile: () -> Unit,
+    onSaveModularBackupZip: (Set<BackupModule>) -> Unit,
+    onShareModularBackupZip: (Set<BackupModule>) -> Unit,
     onCopyAndShareBackup: (shareAlso: Boolean) -> Unit,
     onRestoreBackupJson: (String) -> Unit,
     onPickBackupFile: () -> Unit,
@@ -104,7 +117,9 @@ fun SettingsScreen(
     val scrollState = rememberScrollState()
     var teacherDraft by remember(appData.teacher) { mutableStateOf(appData.teacher) }
     var showAddHolidayDialog by remember { mutableStateOf(false) }
+    var showCreateBackupDialog by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
+    var showPasteTimetableDialog by remember { mutableStateOf(false) }
     var showLockScreenGuide by remember { mutableStateOf(false) }
     var resetArmed by remember { mutableStateOf(false) }
 
@@ -372,13 +387,65 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Excel / CSV import
-            SettingsSectionCard(title = "Excel / CSV import") {
+            // 6. Update weekly timetable (Photo OCR, Paste text, or Excel / CSV)
+            SettingsSectionCard(title = "Update weekly timetable") {
                 Text(
-                    text = "Pick a .xlsx or .csv timetable file. Detects weekly Mon–Sat periods, bell timings (including Period | 07:50AM | TO | 08:30AM), and teacher name. Keeps notes, topics, holidays, and named schedules.",
+                    text = "Scan a printed Mon–Sat timetable photo offline (upright or rotated), paste timetable text, or import a .xlsx / .csv file. Always lets you review & edit cells while keeping your class notes, bells, and holidays safe.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = onScanTimetablePhoto,
+                        enabled = !isScanningTimetableImage,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NavyHero,
+                            contentColor = androidx.compose.ui.graphics.Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_scan_timetable_photo_button")
+                    ) {
+                        if (isScanningTimetableImage) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = BusYellow,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.DocumentScanner,
+                                contentDescription = null,
+                                tint = BusYellow,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isScanningTimetableImage) "Scanning…" else "Scan photo",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showPasteTimetableDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_paste_timetable_text_button")
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Paste text")
+                    }
+                }
 
                 Button(
                     onClick = onPickSpreadsheetFile,
@@ -421,8 +488,44 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. Backup & Restore
+            // 7. Backup & Restore (Modular ZIP + Selective Restore + Legacy JSON)
             SettingsSectionCard(title = "Backup & Restore") {
+                Text(
+                    text = "Export chosen categories (Bell timings, Timetable, Teaching notes, Holidays & settings) into one portable .zip file, and selectively import only what you need.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = { showCreateBackupDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BusYellow,
+                        contentColor = BusYellowDarkInk
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_create_zip_backup_button")
+                ) {
+                    Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Create Backup (.zip)", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = onPickBackupFile,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_import_zip_backup_button")
+                ) {
+                    Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Import Backup (.zip / .json)", fontWeight = FontWeight.SemiBold)
+                }
+
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -441,30 +544,17 @@ fun SettingsScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { onCopyAndShareBackup(true) },
+                        onClick = { showRestoreDialog = true },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("share_backup_button")
+                            .testTag("restore_backup_button")
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share")
+                        Text("Paste JSON")
                     }
-                }
-
-                OutlinedButton(
-                    onClick = { showRestoreDialog = true },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("restore_backup_button")
-                ) {
-                    Icon(Icons.Default.Restore, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Restore from JSON or file")
                 }
             }
 
@@ -510,11 +600,36 @@ fun SettingsScreen(
         )
     }
 
+    if (showCreateBackupDialog) {
+        CreateModularBackupDialog(
+            appData = appData,
+            onDismiss = { showCreateBackupDialog = false },
+            onSaveZip = { modules ->
+                showCreateBackupDialog = false
+                onSaveModularBackupZip(modules)
+            },
+            onShareZip = { modules ->
+                showCreateBackupDialog = false
+                onShareModularBackupZip(modules)
+            }
+        )
+    }
+
     if (showRestoreDialog) {
         RestoreBackupDialog(
             onDismiss = { showRestoreDialog = false },
             onRestorePastedJson = onRestoreBackupJson,
             onPickJsonFile = onPickBackupFile
+        )
+    }
+
+    if (showPasteTimetableDialog) {
+        PasteTimetableTextDialog(
+            onDismiss = { showPasteTimetableDialog = false },
+            onParse = { raw ->
+                showPasteTimetableDialog = false
+                onParseTimetableText(raw)
+            }
         )
     }
 

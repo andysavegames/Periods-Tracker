@@ -57,7 +57,11 @@ data class AppData(
     val snd: Boolean = false,
     val ongoing: Boolean = true,
     val deskLock: Boolean = true,
-    val mutedDate: String? = null
+    val mutedDate: String? = null,
+    val hiddenNoteGrades: List<String> = emptyList(),
+    val hiddenNoteSections: List<String> = emptyList(),
+    val hiddenNoteSubjects: List<String> = emptyList(),
+    val hiddenNoteKeys: List<String> = emptyList()
 )
 
 object SlotType {

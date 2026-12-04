@@ -7,6 +7,10 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.BackupModule
+import com.example.domain.ModularBackupArchiver
+import com.example.domain.NotesImportMode
+import com.example.domain.ParsedBackupArchive
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
 import com.example.model.AppData
@@ -187,8 +191,71 @@ class TimetableRepository(private val context: Context) {
         topicText: String,
         date: LocalDate = LocalDate.now()
     ): AppData = updateData { current ->
+        val cleanKey = ScheduleEngine.classKey(classKeyRaw)
         val nextTp = addTopicToMap(current.tp, classKeyRaw, topicText, date)
-        current.copy(tp = nextTp)
+        val nextHiddenKeys = if (cleanKey.isNotEmpty()) {
+            current.hiddenNoteKeys.filterNot { ScheduleEngine.classKey(it) == cleanKey }
+        } else {
+            current.hiddenNoteKeys
+        }
+        current.copy(tp = nextTp, hiddenNoteKeys = nextHiddenKeys)
+    }
+
+    suspend fun hideNoteGrade(gradeKey: String): AppData = updateData { current ->
+        val norm = gradeKey.trim().uppercase()
+        if (norm.isEmpty()) return@updateData current
+        val next = (current.hiddenNoteGrades + norm).distinct()
+        current.copy(hiddenNoteGrades = next)
+    }
+
+    suspend fun unhideNoteGrade(gradeKey: String): AppData = updateData { current ->
+        val norm = gradeKey.trim().uppercase()
+        current.copy(hiddenNoteGrades = current.hiddenNoteGrades.filterNot { it.equals(norm, ignoreCase = true) })
+    }
+
+    suspend fun hideNoteSection(sectionKey: String): AppData = updateData { current ->
+        val norm = sectionKey.trim().uppercase()
+        if (norm.isEmpty()) return@updateData current
+        val next = (current.hiddenNoteSections + norm).distinct()
+        current.copy(hiddenNoteSections = next)
+    }
+
+    suspend fun unhideNoteSection(sectionKey: String): AppData = updateData { current ->
+        val norm = sectionKey.trim().uppercase()
+        current.copy(hiddenNoteSections = current.hiddenNoteSections.filterNot { it.equals(norm, ignoreCase = true) })
+    }
+
+    suspend fun hideNoteSubject(subjectKey: String): AppData = updateData { current ->
+        val norm = subjectKey.trim().uppercase()
+        if (norm.isEmpty()) return@updateData current
+        val next = (current.hiddenNoteSubjects + norm).distinct()
+        current.copy(hiddenNoteSubjects = next)
+    }
+
+    suspend fun unhideNoteSubject(subjectKey: String): AppData = updateData { current ->
+        val norm = subjectKey.trim().uppercase()
+        current.copy(hiddenNoteSubjects = current.hiddenNoteSubjects.filterNot { it.equals(norm, ignoreCase = true) })
+    }
+
+    suspend fun hideNoteKey(classKeyRaw: String): AppData = updateData { current ->
+        val norm = ScheduleEngine.classKey(classKeyRaw)
+        if (norm.isEmpty()) return@updateData current
+        val next = (current.hiddenNoteKeys + norm).distinct()
+        current.copy(hiddenNoteKeys = next)
+    }
+
+    suspend fun unhideNoteKey(classKeyRaw: String): AppData = updateData { current ->
+        val norm = ScheduleEngine.classKey(classKeyRaw)
+        current.copy(hiddenNoteKeys = current.hiddenNoteKeys.filterNot { ScheduleEngine.classKey(it) == norm })
+    }
+
+    suspend fun unhideAllNotes(): AppData = updateData { current ->
+        current.copy(
+            hiddenNoteGrades = emptyList(),
+            hiddenNoteSections = emptyList(),
+            hiddenNoteSubjects = emptyList(),
+            hiddenNoteKeys = emptyList()
+        )
     }
 
     suspend fun updateTopicForClass(
@@ -214,6 +281,18 @@ class TimetableRepository(private val context: Context) {
         list.removeAt(index)
         val nextTp = if (list.isEmpty()) current.tp - key else current.tp + (key to list)
         current.copy(tp = nextTp)
+    }
+
+    suspend fun deleteSelectedTopics(
+        selections: Map<String, Set<Int>>
+    ): Pair<AppData, Int> {
+        var deletedCount = 0
+        val updated = updateData { current ->
+            val (nextTp, removed) = applyBulkTopicDeletion(current.tp, selections)
+            deletedCount = removed
+            if (removed == 0) current else current.copy(tp = nextTp)
+        }
+        return updated to deletedCount
     }
 
     suspend fun swapPeriods(
@@ -371,6 +450,27 @@ class TimetableRepository(private val context: Context) {
         )
     }
 
+    /**
+     * Replaces Monday–Saturday weekly period slots (I–VIII) while preserving class teaching notes,
+     * bell timing presets, holidays, and theme preferences.
+     */
+    suspend fun replaceWeeklyTimetable(
+        newGrid: Map<String, List<String>>,
+        updatedTeacherName: String? = null
+    ): AppData = updateData { current ->
+        val normalized = linkedMapOf<String, List<String>>()
+        for (dayNum in 1..6) {
+            val key = dayNum.toString()
+            val row = newGrid[key].orEmpty()
+            normalized[key] = List(8) { idx -> row.getOrNull(idx)?.trim().orEmpty() }
+        }
+        current.copy(
+            tt = normalized,
+            teacher = updatedTeacherName?.trim()?.takeIf { it.isNotEmpty() } ?: current.teacher,
+            ov = emptyMap()
+        )
+    }
+
     suspend fun resetToOriginalTimetable(): AppData = updateData { current ->
         DefaultSeedData.createDefaultAppData(keepTheme = current.theme)
     }
@@ -401,8 +501,55 @@ class TimetableRepository(private val context: Context) {
 
     suspend fun restoreBackup(data: AppData): AppData = updateData { data }
 
+    suspend fun applySelectiveBackupImport(
+        archive: ParsedBackupArchive,
+        selectedModules: Set<BackupModule>,
+        notesImportMode: NotesImportMode
+    ): AppData = updateData { current ->
+        ModularBackupArchiver.applySelectiveImport(
+            current = current,
+            archive = archive,
+            selectedModules = selectedModules,
+            notesImportMode = notesImportMode
+        )
+    }
+
     companion object {
         private val KEY_APP_DATA = stringPreferencesKey("period_timer_app_data_json")
         private val KEY_WINTER_PRESET_SEEDED = booleanPreferencesKey("winter_preset_seeded_v1")
+
+        /**
+         * Pure helper for deleting multiple (classKey -> indices) topic entries safely in one pass.
+         * Removes indices in descending order per class and drops empty class keys automatically.
+         */
+        fun applyBulkTopicDeletion(
+            existingTp: Map<String, List<TopicEntry>>,
+            selections: Map<String, Set<Int>>
+        ): Pair<Map<String, List<TopicEntry>>, Int> {
+            if (selections.isEmpty()) return existingTp to 0
+            val nextTp = existingTp.toMutableMap()
+            var removedTotal = 0
+            selections.forEach { (rawKey, indices) ->
+                val normKey = ScheduleEngine.classKey(rawKey).ifEmpty { rawKey }
+                val actualKey = when {
+                    nextTp.containsKey(normKey) -> normKey
+                    nextTp.containsKey(rawKey) -> rawKey
+                    else -> return@forEach
+                }
+                val mutableList = nextTp[actualKey]?.toMutableList() ?: return@forEach
+                val descending = indices.filter { it in mutableList.indices }.sortedDescending()
+                if (descending.isEmpty()) return@forEach
+                descending.forEach { idx ->
+                    mutableList.removeAt(idx)
+                    removedTotal++
+                }
+                if (mutableList.isEmpty()) {
+                    nextTp.remove(actualKey)
+                } else {
+                    nextTp[actualKey] = mutableList
+                }
+            }
+            return nextTp to removedTotal
+        }
     }
 }

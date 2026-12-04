@@ -6,15 +6,25 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.alerts.AlertScheduler
 import com.example.alerts.DeepLinkActions
+import com.example.data.NotesDraftStore
+import com.example.data.NotesDraftStoreState
 import com.example.data.TimetableRepository
+import com.example.domain.BackupModule
 import com.example.domain.BellNoticeOcrScanner
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.BellNoticeParser
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
+import com.example.domain.ModularBackupArchiver
+import com.example.domain.NotesHierarchyBuilder
+import com.example.domain.NotesImportMode
+import com.example.domain.ParsedBackupArchive
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
 import com.example.domain.SpreadsheetImporter
+import com.example.domain.TimetableGridOcrScanner
+import com.example.domain.TimetableGridParseResult
+import com.example.domain.TimetableGridParser
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
@@ -50,11 +60,18 @@ data class PeriodEditTarget(
 class PeriodTimerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = TimetableRepository(application.applicationContext)
+    private val draftStore = NotesDraftStore(application.applicationContext)
 
     val appData: StateFlow<AppData> = repo.appDataFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DefaultSeedData.createDefaultAppData()
+    )
+
+    val draftState: StateFlow<NotesDraftStoreState> = draftStore.draftStateFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = NotesDraftStoreState()
     )
 
     private val _now = MutableStateFlow(LocalDateTime.now())
@@ -91,6 +108,15 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _pendingBellParse = MutableStateFlow<BellNoticeParseResult?>(null)
     val pendingBellParse: StateFlow<BellNoticeParseResult?> = _pendingBellParse.asStateFlow()
+
+    private val _isScanningTimetableImage = MutableStateFlow(false)
+    val isScanningTimetableImage: StateFlow<Boolean> = _isScanningTimetableImage.asStateFlow()
+
+    private val _pendingTimetableParse = MutableStateFlow<TimetableGridParseResult?>(null)
+    val pendingTimetableParse: StateFlow<TimetableGridParseResult?> = _pendingTimetableParse.asStateFlow()
+
+    private val _pendingBackupImport = MutableStateFlow<ParsedBackupArchive?>(null)
+    val pendingBackupImport: StateFlow<ParsedBackupArchive?> = _pendingBackupImport.asStateFlow()
 
     private var lastSyncedPhaseKey: String? = null
 
@@ -208,6 +234,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         viewModelScope.launch {
             val updated = repo.savePeriodEdit(date, periodIndex, newText, permanent, note, newTopic)
+            draftStore.clearPeriodDraft(ScheduleEngine.isoDate(date), periodIndex)
             syncSystemSurfaces(updated)
             if (permanent) _showBackupNudge.value = true
             showMessage(if (permanent) "Saved permanent timetable change." else "Saved change for ${ScheduleEngine.formatDaySelectorTitle(date, LocalDate.now())}.")
@@ -223,11 +250,48 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         viewModelScope.launch {
             val updated = repo.saveNoteAndTopicOnly(date, periodIndex, effectiveText, note, newTopic)
+            draftStore.clearPeriodDraft(ScheduleEngine.isoDate(date), periodIndex)
             syncSystemSurfaces(updated)
             _editTarget.value = null
             if (newTopic.isNotBlank()) {
                 showMessage("Topic logged for ${ScheduleEngine.classKey(effectiveText)}.")
             }
+        }
+    }
+
+    fun autoSaveAddNoteDraft(preselectedClassKey: String?, classKey: String, topicText: String) {
+        viewModelScope.launch {
+            draftStore.saveAddDraft(preselectedClassKey, classKey, topicText)
+        }
+    }
+
+    fun clearAddNoteDraft(preselectedClassKey: String?) {
+        viewModelScope.launch {
+            draftStore.clearAddDraft(preselectedClassKey)
+        }
+    }
+
+    fun autoSaveEditNoteDraft(classKey: String, index: Int, dateLabel: String, topicText: String) {
+        viewModelScope.launch {
+            draftStore.saveEditDraft(classKey, index, dateLabel, topicText)
+        }
+    }
+
+    fun clearEditNoteDraft() {
+        viewModelScope.launch {
+            draftStore.clearEditDraft()
+        }
+    }
+
+    fun autoSavePeriodSheetDraft(date: LocalDate, periodIndex: Int, noteText: String, topicText: String) {
+        viewModelScope.launch {
+            draftStore.savePeriodDraft(ScheduleEngine.isoDate(date), periodIndex, noteText, topicText)
+        }
+    }
+
+    fun clearPeriodSheetDraft(date: LocalDate, periodIndex: Int) {
+        viewModelScope.launch {
+            draftStore.clearPeriodDraft(ScheduleEngine.isoDate(date), periodIndex)
         }
     }
 
@@ -238,7 +302,84 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val updated = repo.addTopicForClass(cleanKey, cleanTopic, date)
             syncSystemSurfaces(updated)
-            showMessage("Logged topic for $cleanKey.")
+            val parsed = ScheduleEngine.parsePeriodText(cleanKey)
+            val gs = NotesHierarchyBuilder.parseGradeSection(parsed.className)
+            val stillHiddenByRule =
+                updated.hiddenNoteGrades.any { it.equals(gs.gradeKey, ignoreCase = true) } ||
+                    updated.hiddenNoteSections.any { it.equals(gs.sectionKey, ignoreCase = true) } ||
+                    updated.hiddenNoteSubjects.any { it.equals(parsed.subject.trim(), ignoreCase = true) }
+            if (stillHiddenByRule) {
+                showMessage("Saved note for $cleanKey (currently hidden — tap Manage hidden to show).")
+            } else {
+                showMessage("Logged topic for $cleanKey.")
+            }
+        }
+    }
+
+    fun hideNoteGrade(gradeKey: String) {
+        viewModelScope.launch {
+            repo.hideNoteGrade(gradeKey)
+            val label = NotesHierarchyBuilder.formatGradeLabel(gradeKey)
+            showMessage("Hidden $label from Notes — restore via Manage hidden.")
+        }
+    }
+
+    fun unhideNoteGrade(gradeKey: String) {
+        viewModelScope.launch {
+            repo.unhideNoteGrade(gradeKey)
+            val label = NotesHierarchyBuilder.formatGradeLabel(gradeKey)
+            showMessage("Showing $label in Notes.")
+        }
+    }
+
+    fun hideNoteSection(sectionKey: String) {
+        viewModelScope.launch {
+            repo.hideNoteSection(sectionKey)
+            val label = NotesHierarchyBuilder.formatSectionLabel(sectionKey)
+            showMessage("Hidden $label from Notes — restore via Manage hidden.")
+        }
+    }
+
+    fun unhideNoteSection(sectionKey: String) {
+        viewModelScope.launch {
+            repo.unhideNoteSection(sectionKey)
+            val label = NotesHierarchyBuilder.formatSectionLabel(sectionKey)
+            showMessage("Showing $label in Notes.")
+        }
+    }
+
+    fun hideNoteSubject(subjectKey: String) {
+        viewModelScope.launch {
+            repo.hideNoteSubject(subjectKey)
+            showMessage("Hidden all ${subjectKey.uppercase()} notes — restore via Manage hidden.")
+        }
+    }
+
+    fun unhideNoteSubject(subjectKey: String) {
+        viewModelScope.launch {
+            repo.unhideNoteSubject(subjectKey)
+            showMessage("Showing ${subjectKey.uppercase()} notes.")
+        }
+    }
+
+    fun hideNoteKey(classKey: String) {
+        viewModelScope.launch {
+            repo.hideNoteKey(classKey)
+            showMessage("Hidden $classKey from Notes — restore via Manage hidden.")
+        }
+    }
+
+    fun unhideNoteKey(classKey: String) {
+        viewModelScope.launch {
+            repo.unhideNoteKey(classKey)
+            showMessage("Showing $classKey in Notes.")
+        }
+    }
+
+    fun unhideAllNotes() {
+        viewModelScope.launch {
+            repo.unhideAllNotes()
+            showMessage("All hidden classes and subjects are now visible.")
         }
     }
 
@@ -246,6 +387,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         if (newText.trim().isEmpty()) return
         viewModelScope.launch {
             val updated = repo.updateTopicForClass(classKey, index, newText)
+            draftStore.clearEditDraft()
             syncSystemSurfaces(updated)
             showMessage("Updated topic.")
         }
@@ -256,6 +398,17 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             val updated = repo.deleteTopicForClass(classKey, index)
             syncSystemSurfaces(updated)
             showMessage("Removed topic entry.")
+        }
+    }
+
+    fun deleteSelectedClassTopics(selections: Map<String, Set<Int>>) {
+        if (selections.isEmpty()) return
+        viewModelScope.launch {
+            val (updated, deletedCount) = repo.deleteSelectedTopics(selections)
+            if (deletedCount > 0) {
+                syncSystemSurfaces(updated)
+                showMessage("Deleted $deletedCount ${if (deletedCount == 1) "note" else "notes"}.")
+            }
         }
     }
 
@@ -391,6 +544,51 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun scanTimetableImage(uri: Uri) {
+        viewModelScope.launch {
+            _isScanningTimetableImage.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    TimetableGridOcrScanner.scanImageUri(getApplication<Application>().applicationContext, uri)
+                }
+                if (result.success) {
+                    _pendingTimetableParse.value = result
+                } else {
+                    showMessage(result.errorMessage ?: "Could not read timetable grid from image.")
+                }
+            } finally {
+                _isScanningTimetableImage.value = false
+            }
+        }
+    }
+
+    fun parseTimetableText(rawText: String) {
+        val result = TimetableGridParser.parsePastedText(rawText)
+        if (result.success) {
+            _pendingTimetableParse.value = result
+        } else {
+            showMessage(result.errorMessage ?: "Could not detect timetable rows in pasted text.")
+        }
+    }
+
+    fun dismissPendingTimetableParse() {
+        _pendingTimetableParse.value = null
+    }
+
+    fun applyScannedWeeklyTimetable(
+        grid: Map<String, List<String>>,
+        updatedTeacherName: String? = null
+    ) {
+        viewModelScope.launch {
+            val updated = repo.replaceWeeklyTimetable(grid, updatedTeacherName)
+            syncSystemSurfaces(updated)
+            _pendingTimetableParse.value = null
+            _showBackupNudge.value = true
+            val count = updated.tt.values.sumOf { row -> row.count { it.isNotBlank() } }
+            showMessage("Updated weekly timetable ($count classes). Class notes & bells kept safe.")
+        }
+    }
+
     fun addHolidayRange(name: String, from: LocalDate, to: LocalDate) {
         viewModelScope.launch {
             val updated = repo.addHolidayRange(name, from, to)
@@ -450,32 +648,76 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun exportBackupJson(): String = repo.exportBackupJson(appData.value)
 
-    fun restoreBackupFromJson(rawJson: String) {
+    fun createModularBackupZipBytes(selectedModules: Set<BackupModule>): ByteArray {
+        return ModularBackupArchiver.createBackupZipBytes(
+            data = appData.value,
+            selectedModules = selectedModules,
+            exportDate = LocalDate.now()
+        )
+    }
+
+    fun inspectBackupFromUri(uri: Uri) {
         viewModelScope.launch {
-            val parsed = repo.validateAndParseBackupJson(rawJson)
-            parsed.onSuccess { restored ->
-                val updated = repo.restoreBackup(restored)
-                syncSystemSurfaces(updated)
-                showMessage("Backup restored successfully.")
-            }.onFailure { err ->
-                showMessage(err.message ?: "Invalid backup JSON.")
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull()
             }
+            if (bytes == null || bytes.isEmpty()) {
+                showMessage("Could not read selected backup file.")
+                return@launch
+            }
+            ModularBackupArchiver.inspectBackupBytes(bytes)
+                .onSuccess { parsed ->
+                    _pendingBackupImport.value = parsed
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Unsupported or corrupted backup file.")
+                }
         }
     }
 
-    fun restoreBackupFromUri(uri: Uri) {
-        viewModelScope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()
+    fun inspectBackupFromPastedJson(rawJson: String) {
+        ModularBackupArchiver.inspectLegacyJsonText(rawJson)
+            .onSuccess { parsed ->
+                _pendingBackupImport.value = parsed
             }
-            if (raw.isNullOrBlank()) {
-                showMessage("Could not read selected backup file.")
-            } else {
-                restoreBackupFromJson(raw)
+            .onFailure { err ->
+                showMessage(err.message ?: "Invalid backup JSON.")
             }
+    }
+
+    fun dismissPendingBackupImport() {
+        _pendingBackupImport.value = null
+    }
+
+    fun confirmSelectiveBackupImport(
+        selectedModules: Set<BackupModule>,
+        notesImportMode: NotesImportMode
+    ) {
+        val archive = _pendingBackupImport.value ?: return
+        if (selectedModules.isEmpty()) {
+            showMessage("Select at least one category to import.")
+            return
         }
+        viewModelScope.launch {
+            val updated = repo.applySelectiveBackupImport(archive, selectedModules, notesImportMode)
+            syncSystemSurfaces(updated)
+            _pendingBackupImport.value = null
+            _showBackupNudge.value = false
+            val importedNames = BackupModule.entries
+                .filter { it in selectedModules }
+                .joinToString(", ") { it.title }
+            showMessage("Imported $importedNames.")
+        }
+    }
+
+    fun restoreBackupFromJson(rawJson: String) {
+        inspectBackupFromPastedJson(rawJson)
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        inspectBackupFromUri(uri)
     }
 
     fun resetToOriginalTimetable() {
