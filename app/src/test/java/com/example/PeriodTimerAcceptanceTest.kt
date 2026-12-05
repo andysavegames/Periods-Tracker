@@ -1,15 +1,22 @@
 package com.example
 
 import com.example.alerts.NotificationHelper
+import com.example.data.AutoBackupConfig
+import com.example.data.AutoBackupFrequency
+import com.example.data.AutoBackupRecord
+import com.example.data.AutoBackupStore
 import com.example.data.NotesDraftStore
 import com.example.data.NotesDraftStoreState
 import com.example.data.RecoverableNotesDraft
 import com.example.data.TimetableRepository
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParser
+import com.example.domain.ComputerLabComparator
+import com.example.domain.ComputerLabLiveStatus
 import com.example.domain.ExportableClassNotes
 import com.example.domain.ExportableDayReminder
 import com.example.domain.HeroStyle
+import com.example.domain.LabFreeRule
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.ModularBackupArchiver
 import com.example.domain.NotesExporter
@@ -834,6 +841,207 @@ class PeriodTimerAcceptanceTest {
         assertTrue(NotesDraftStore.formatDraftTimestamp(1_700_000_005_000L, use24h = true).isNotEmpty())
         assertTrue(NotesDraftStore.formatDraftTimestamp(1_700_000_005_000L, use24h = false).isNotEmpty())
         assertEquals("", NotesDraftStore.formatDraftTimestamp(0L, use24h = true))
+    }
+
+    @Test
+    fun check19_autoBackupConfig_durationIntervalsDueCheckAndPruning() {
+        val oneDayMs = 24L * 60L * 60L * 1000L
+        val baseTime = 1_700_000_000_000L
+
+        // 1. Duration intervals match Daily (1d), Weekly (7d), Monthly (30d)
+        assertEquals(1L, AutoBackupFrequency.DAILY.intervalDays)
+        assertEquals(7L, AutoBackupFrequency.WEEKLY.intervalDays)
+        assertEquals(30L, AutoBackupFrequency.MONTHLY.intervalDays)
+        assertEquals(AutoBackupFrequency.DAILY, AutoBackupFrequency.fromId("daily"))
+        assertEquals(AutoBackupFrequency.WEEKLY, AutoBackupFrequency.fromId("weekly"))
+        assertEquals(AutoBackupFrequency.MONTHLY, AutoBackupFrequency.fromId("monthly"))
+        assertEquals(AutoBackupFrequency.WEEKLY, AutoBackupFrequency.fromId("unknown"))
+
+        // 2. Disabled config is never due
+        val disabled = AutoBackupConfig(enabled = false, frequencyId = AutoBackupFrequency.DAILY.id)
+        assertFalse(AutoBackupStore.isBackupDue(disabled, baseTime))
+        assertEquals(0L, AutoBackupStore.nextBackupEpochMillis(disabled, baseTime))
+
+        // 3. Enabled config with no previous backup is immediately due
+        val freshDaily = AutoBackupConfig(enabled = true, frequencyId = AutoBackupFrequency.DAILY.id)
+        assertTrue(AutoBackupStore.isBackupDue(freshDaily, baseTime))
+        assertEquals(0L, AutoBackupStore.initialDelayMillis(freshDaily, baseTime))
+
+        // 4. Daily / Weekly / Monthly due boundary checks
+        val afterDaily = freshDaily.copy(lastBackupEpochMillis = baseTime)
+        assertFalse(AutoBackupStore.isBackupDue(afterDaily, baseTime + oneDayMs - 1_000L))
+        assertTrue(AutoBackupStore.isBackupDue(afterDaily, baseTime + oneDayMs))
+        assertEquals(baseTime + oneDayMs, AutoBackupStore.nextBackupEpochMillis(afterDaily, baseTime + 1_000L))
+
+        val afterWeekly = AutoBackupConfig(
+            enabled = true,
+            frequencyId = AutoBackupFrequency.WEEKLY.id,
+            lastBackupEpochMillis = baseTime
+        )
+        assertFalse(AutoBackupStore.isBackupDue(afterWeekly, baseTime + 6L * oneDayMs))
+        assertTrue(AutoBackupStore.isBackupDue(afterWeekly, baseTime + 7L * oneDayMs))
+
+        val afterMonthly = AutoBackupConfig(
+            enabled = true,
+            frequencyId = AutoBackupFrequency.MONTHLY.id,
+            lastBackupEpochMillis = baseTime
+        )
+        assertFalse(AutoBackupStore.isBackupDue(afterMonthly, baseTime + 29L * oneDayMs))
+        assertTrue(AutoBackupStore.isBackupDue(afterMonthly, baseTime + 30L * oneDayMs))
+
+        // 5. Retention pruning keeps newest 5 snapshots and prunes oldest extras
+        val records = (1..8).map { idx ->
+            AutoBackupRecord(
+                fileName = "backup_$idx.zip",
+                filePath = "/tmp/backup_$idx.zip",
+                createdAtMillis = baseTime - idx * oneDayMs,
+                sizeBytes = 2048L * idx
+            )
+        }
+        val toPrune = AutoBackupStore.selectFilesToPrune(records, keepCount = 5)
+        assertEquals(listOf("backup_6.zip", "backup_7.zip", "backup_8.zip"), toPrune.map { it.fileName })
+
+        // 6. Auto-backup filename, formatting, and Moshi JSON round-trip
+        val fname = AutoBackupStore.autoBackupFileName(baseTime, AutoBackupFrequency.MONTHLY)
+        assertTrue(fname.startsWith("PeriodTimer_AutoBackup_monthly_"))
+        assertTrue(fname.endsWith(".zip"))
+        assertEquals("Never", AutoBackupStore.formatDateTime(0L, use24h = false))
+        assertTrue(AutoBackupStore.formatDateTime(baseTime, use24h = true).isNotEmpty())
+        assertEquals("512 B", AutoBackupStore.formatFileSize(512L))
+
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(AutoBackupConfig::class.java)
+        val roundTripped = adapter.fromJson(adapter.toJson(afterMonthly))
+        assertEquals(afterMonthly, roundTripped)
+    }
+
+    @Test
+    fun check20_computerLabComparator_rulesOverridesLiveAndWeeklySummary() {
+        // 1. Target Class 3-5 matching works for ANY subject in grades 3, 4, 5 and excludes 1-2, 6+, and free
+        assertTrue(ComputerLabComparator.isTargetGradeClass3To5("COMPUTER 5A"))
+        assertTrue(ComputerLabComparator.isTargetGradeClass3To5("ART 3A"))
+        assertTrue(ComputerLabComparator.isTargetGradeClass3To5("LIBRARY 4B"))
+        assertTrue(ComputerLabComparator.isTargetGradeClass3To5("GAMES 3B"))
+        assertTrue(ComputerLabComparator.isTargetGradeClass3To5("CLA 3A"))
+        assertFalse(ComputerLabComparator.isTargetGradeClass3To5("ART 2B"))
+        assertFalse(ComputerLabComparator.isTargetGradeClass3To5("LIBRARY 1A"))
+        assertFalse(ComputerLabComparator.isTargetGradeClass3To5("VE 6A"))
+        assertFalse(ComputerLabComparator.isTargetGradeClass3To5("COMPUTER 8A"))
+        assertFalse(ComputerLabComparator.isTargetGradeClass3To5(""))
+
+        // 2. Both comparison rules behave accurately
+        assertTrue(ComputerLabComparator.isOtherSlotLabFree("", LabFreeRule.FREE_ONLY))
+        assertFalse(ComputerLabComparator.isOtherSlotLabFree("LIBRARY 7B", LabFreeRule.FREE_ONLY))
+        assertFalse(ComputerLabComparator.isOtherSlotLabFree("COMPUTER 8A", LabFreeRule.FREE_ONLY))
+
+        assertTrue(ComputerLabComparator.isOtherSlotLabFree("", LabFreeRule.FREE_OR_NON_COMPUTER))
+        assertTrue(ComputerLabComparator.isOtherSlotLabFree("LIBRARY 7B", LabFreeRule.FREE_OR_NON_COMPUTER))
+        assertTrue(ComputerLabComparator.isOtherSlotLabFree("MATHS 9A", LabFreeRule.FREE_OR_NON_COMPUTER))
+        assertFalse(ComputerLabComparator.isOtherSlotLabFree("COMPUTER 8A", LabFreeRule.FREE_OR_NON_COMPUTER))
+        assertFalse(ComputerLabComparator.isOtherSlotLabFree("CS 10B", LabFreeRule.FREE_OR_NON_COMPUTER))
+        assertFalse(ComputerLabComparator.isOtherSlotLabFree("ICT LAB 7A", LabFreeRule.FREE_OR_NON_COMPUTER))
+
+        // Monday 2026-11-30 default timetable:
+        // Per I (0): "", Per II (1): COMPUTER 5A, Per III (2): ART 2B, Per IV (3): COMPUTER 3A,
+        // Per V (4): "", Per VI (5): COMPUTER 4A, Per VII (6): ART 1B, Per VIII (7): LIBRARY 5A
+        val otherTeacherMonday = listOf(
+            "",            // Per I: free
+            "COMPUTER 8A", // Per II: busy (Computer)
+            "",            // Per III: free (user has ART 2B -> not Class 3-5)
+            "LIBRARY 7B",  // Per IV: non-Computer (free under FREE_OR_NON_COMPUTER, busy under FREE_ONLY)
+            "COMPUTER 9A", // Per V: busy
+            "",            // Per VI: free (user has COMPUTER 4A -> free under both rules)
+            "COMPUTER 10A",// Per VII
+            ""             // Per VIII: free (user has LIBRARY 5A -> free under both rules)
+        )
+        val otherGrid = mapOf("1" to otherTeacherMonday)
+
+        // 3. Disabled returns null
+        val disabledData = defaultData.copy(labFreeEnabled = false, labTeacherTt = otherGrid)
+        val mondayPer2 = LocalDateTime.of(2026, 11, 30, 8, 40, 0) // Per II: COMPUTER 5A
+        assertNull(
+            ComputerLabComparator.evaluateLiveStatus(
+                disabledData,
+                ScheduleEngine.evaluateLiveState(disabledData, mondayPer2)
+            )
+        )
+
+        // 4. Enabled during Class 2B (Per III at 09:20) returns null (outside Class 3-5)
+        val enabledNonComp = defaultData.copy(
+            labFreeEnabled = true,
+            labFreeRule = LabFreeRule.FREE_OR_NON_COMPUTER.id,
+            labTeacherName = "Mr. Sharma",
+            labTeacherTt = otherGrid
+        )
+        val mondayPer3 = LocalDateTime.of(2026, 11, 30, 9, 20, 0) // Per III: ART 2B
+        assertNull(
+            ComputerLabComparator.evaluateLiveStatus(
+                enabledNonComp,
+                ScheduleEngine.evaluateLiveState(enabledNonComp, mondayPer3)
+            )
+        )
+
+        // 5. Enabled during Per II (COMPUTER 5A) -> BusyNow with nextFreeToday = Period IV (COMPUTER 3A) under FREE_OR_NON_COMPUTER
+        val per2Status = ComputerLabComparator.evaluateLiveStatus(
+            enabledNonComp,
+            ScheduleEngine.evaluateLiveState(enabledNonComp, mondayPer2)
+        )
+        assertTrue(per2Status is ComputerLabLiveStatus.BusyNow)
+        val busy2 = per2Status as ComputerLabLiveStatus.BusyNow
+        assertEquals("COMPUTER 8A", busy2.otherSlotText)
+        assertEquals("IV", busy2.nextFreeToday?.periodRoman)
+        assertEquals("COMPUTER 3A", busy2.nextFreeToday?.myClassText)
+
+        // 6. During Per IV (COMPUTER 3A at 10:00) where other teacher has LIBRARY 7B:
+        //    FreeNow under FREE_OR_NON_COMPUTER, BusyNow under FREE_ONLY (with nextFreeToday = Per VI)
+        val mondayPer4 = LocalDateTime.of(2026, 11, 30, 10, 0, 0)
+        val per4FreeNonComp = ComputerLabComparator.evaluateLiveStatus(
+            enabledNonComp,
+            ScheduleEngine.evaluateLiveState(enabledNonComp, mondayPer4)
+        )
+        assertTrue(per4FreeNonComp is ComputerLabLiveStatus.FreeNow)
+        assertTrue((per4FreeNonComp as ComputerLabLiveStatus.FreeNow).reason.contains("LIBRARY 7B"))
+
+        val enabledFreeOnly = enabledNonComp.copy(labFreeRule = LabFreeRule.FREE_ONLY.id)
+        val per4BusyFreeOnly = ComputerLabComparator.evaluateLiveStatus(
+            enabledFreeOnly,
+            ScheduleEngine.evaluateLiveState(enabledFreeOnly, mondayPer4)
+        )
+        assertTrue(per4BusyFreeOnly is ComputerLabLiveStatus.BusyNow)
+        assertEquals("VI", (per4BusyFreeOnly as ComputerLabLiveStatus.BusyNow).nextFreeToday?.periodRoman)
+
+        // 7. Respects one-day period override: overriding Per I to ART 4A triggers FreeNow since other teacher is free in Per I
+        val overriddenData = enabledFreeOnly.copy(
+            ov = mapOf("2026-11-30" to mapOf("0" to "ART 4A"))
+        )
+        val mondayPer1 = LocalDateTime.of(2026, 11, 30, 8, 0, 0)
+        val per1Status = ComputerLabComparator.evaluateLiveStatus(
+            overriddenData,
+            ScheduleEngine.evaluateLiveState(overriddenData, mondayPer1)
+        )
+        assertTrue(per1Status is ComputerLabLiveStatus.FreeNow)
+        assertEquals("ART 4A", (per1Status as ComputerLabLiveStatus.FreeNow).myClassText)
+
+        // 8. Weekly comparison summary for Monday-only grid
+        val mondayOnlyMine = mapOf("1" to defaultData.tt["1"]!!)
+        val summaryNonComp = ComputerLabComparator.computeWeeklyComparison(
+            mondayOnlyMine,
+            otherGrid,
+            LabFreeRule.FREE_OR_NON_COMPUTER
+        )
+        // Monday has 4 Class 3-5 periods: COMPUTER 5A (busy), COMPUTER 3A (free), COMPUTER 4A (free), LIBRARY 5A (free)
+        assertEquals(4, summaryNonComp.totalClass3To5Periods)
+        assertEquals(3, summaryNonComp.freeLabPeriods)
+        assertEquals(1, summaryNonComp.busyLabPeriods)
+
+        val summaryFreeOnly = ComputerLabComparator.computeWeeklyComparison(
+            mondayOnlyMine,
+            otherGrid,
+            LabFreeRule.FREE_ONLY
+        )
+        assertEquals(4, summaryFreeOnly.totalClass3To5Periods)
+        assertEquals(2, summaryFreeOnly.freeLabPeriods)
+        assertEquals(2, summaryFreeOnly.busyLabPeriods)
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

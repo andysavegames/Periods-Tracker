@@ -6,6 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.alerts.AlertScheduler
 import com.example.alerts.DeepLinkActions
+import com.example.data.AutoBackupConfig
+import com.example.data.AutoBackupFrequency
+import com.example.data.AutoBackupManager
+import com.example.data.AutoBackupRecord
+import com.example.data.AutoBackupStore
 import com.example.data.NotesDraftStore
 import com.example.data.NotesDraftStoreState
 import com.example.data.TimetableRepository
@@ -13,6 +18,9 @@ import com.example.domain.BackupModule
 import com.example.domain.BellNoticeOcrScanner
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.BellNoticeParser
+import com.example.domain.ComputerLabComparator
+import com.example.domain.ComputerLabLiveStatus
+import com.example.domain.LabFreeRule
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
 import com.example.domain.ModularBackupArchiver
@@ -61,6 +69,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val repo = TimetableRepository(application.applicationContext)
     private val draftStore = NotesDraftStore(application.applicationContext)
+    private val autoBackupStore = AutoBackupStore(application.applicationContext)
 
     val appData: StateFlow<AppData> = repo.appDataFlow.stateIn(
         scope = viewModelScope,
@@ -74,6 +83,18 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         initialValue = NotesDraftStoreState()
     )
 
+    val autoBackupConfig: StateFlow<AutoBackupConfig> = autoBackupStore.configFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AutoBackupConfig()
+    )
+
+    private val _autoBackupFiles = MutableStateFlow<List<AutoBackupRecord>>(emptyList())
+    val autoBackupFiles: StateFlow<List<AutoBackupRecord>> = _autoBackupFiles.asStateFlow()
+
+    private val _isRunningAutoBackup = MutableStateFlow(false)
+    val isRunningAutoBackup: StateFlow<Boolean> = _isRunningAutoBackup.asStateFlow()
+
     private val _now = MutableStateFlow(LocalDateTime.now())
     val now: StateFlow<LocalDateTime> = _now.asStateFlow()
 
@@ -83,6 +104,14 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = ScheduleEngine.evaluateLiveState(DefaultSeedData.createDefaultAppData(), LocalDateTime.now())
+    )
+
+    val liveLabStatus: StateFlow<ComputerLabLiveStatus?> = combine(appData, liveState) { data, live ->
+        ComputerLabComparator.evaluateLiveStatus(data, live)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = null
     )
 
     private val _selectedTab = MutableStateFlow(AppTab.NOW)
@@ -115,6 +144,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _pendingTimetableParse = MutableStateFlow<TimetableGridParseResult?>(null)
     val pendingTimetableParse: StateFlow<TimetableGridParseResult?> = _pendingTimetableParse.asStateFlow()
 
+    private val _isScanningLabTeacherImage = MutableStateFlow(false)
+    val isScanningLabTeacherImage: StateFlow<Boolean> = _isScanningLabTeacherImage.asStateFlow()
+
+    private val _pendingLabTeacherParse = MutableStateFlow<TimetableGridParseResult?>(null)
+    val pendingLabTeacherParse: StateFlow<TimetableGridParseResult?> = _pendingLabTeacherParse.asStateFlow()
+
     private val _pendingBackupImport = MutableStateFlow<ParsedBackupArchive?>(null)
     val pendingBackupImport: StateFlow<ParsedBackupArchive?> = _pendingBackupImport.asStateFlow()
 
@@ -143,6 +178,16 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             repo.ensureDefaultPresetsMigrated()
             val snapshot = repo.getSnapshot()
             syncSystemSurfaces(snapshot, LocalDateTime.now())
+
+            val ctx = getApplication<Application>().applicationContext
+            val cfg = autoBackupStore.getConfig()
+            AutoBackupManager.syncSchedule(ctx, cfg)
+            if (AutoBackupStore.isBackupDue(cfg, System.currentTimeMillis())) {
+                AutoBackupManager.runBackupNow(ctx, force = false)
+            }
+            _autoBackupFiles.value = withContext(Dispatchers.IO) {
+                AutoBackupManager.listSavedAutoBackups(ctx)
+            }
         }
     }
 
@@ -589,6 +634,105 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setLabFreeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateData { current -> current.copy(labFreeEnabled = enabled) }
+            showMessage(
+                if (enabled) "Computer Lab free checker turned on." else "Computer Lab free checker turned off."
+            )
+        }
+    }
+
+    fun setLabFreeRule(rule: LabFreeRule) {
+        viewModelScope.launch {
+            repo.updateData { current -> current.copy(labFreeRule = rule.id) }
+            showMessage("Lab comparison rule: ${rule.label}.")
+        }
+    }
+
+    fun scanLabTeacherTimetablePhoto(uri: Uri) {
+        viewModelScope.launch {
+            _isScanningLabTeacherImage.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    TimetableGridOcrScanner.scanImageUri(getApplication<Application>().applicationContext, uri)
+                }
+                if (result.success) {
+                    _pendingLabTeacherParse.value = result
+                } else {
+                    showMessage(result.errorMessage ?: "Could not read teacher timetable from image.")
+                }
+            } finally {
+                _isScanningLabTeacherImage.value = false
+            }
+        }
+    }
+
+    fun parseLabTeacherTimetableText(rawText: String) {
+        val result = TimetableGridParser.parsePastedText(rawText)
+        if (result.success) {
+            _pendingLabTeacherParse.value = result
+        } else {
+            showMessage(result.errorMessage ?: "Could not detect timetable rows in pasted text.")
+        }
+    }
+
+    fun openLabTeacherGridEditor() {
+        val current = appData.value
+        val existingGrid = (1..6).associate { dayNum ->
+            val key = dayNum.toString()
+            val row = current.labTeacherTt[key].orEmpty()
+            key to List(8) { idx -> row.getOrNull(idx).orEmpty() }
+        }
+        val detectedCount = existingGrid.values.sumOf { row -> row.count { it.isNotBlank() } }
+        _pendingLabTeacherParse.value = TimetableGridParseResult(
+            success = true,
+            grid = existingGrid,
+            detectedClassCount = detectedCount,
+            detectedHeaderTitle = current.labTeacherName.takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun dismissPendingLabTeacherParse() {
+        _pendingLabTeacherParse.value = null
+    }
+
+    fun applyLabTeacherComparison(
+        grid: Map<String, List<String>>,
+        teacherName: String,
+        rule: LabFreeRule
+    ) {
+        viewModelScope.launch {
+            val normalizedGrid = (1..6).associate { dayNum ->
+                val key = dayNum.toString()
+                val row = grid[key].orEmpty()
+                key to List(8) { idx -> row.getOrNull(idx)?.trim().orEmpty() }
+            }
+            val updated = repo.updateData { current ->
+                current.copy(
+                    labFreeEnabled = true,
+                    labFreeRule = rule.id,
+                    labTeacherName = teacherName.trim(),
+                    labTeacherTt = normalizedGrid
+                )
+            }
+            _pendingLabTeacherParse.value = null
+            val summary = ComputerLabComparator.computeWeeklyComparison(updated.tt, normalizedGrid, rule)
+            showMessage(
+                "Comparison saved: ${summary.freeLabPeriods} of ${summary.totalClass3To5Periods} Class 3–5 periods have a free lab."
+            )
+        }
+    }
+
+    fun clearLabTeacherTimetable() {
+        viewModelScope.launch {
+            repo.updateData { current ->
+                current.copy(labTeacherName = "", labTeacherTt = emptyMap())
+            }
+            showMessage("Cleared compared teacher timetable.")
+        }
+    }
+
     fun addHolidayRange(name: String, from: LocalDate, to: LocalDate) {
         viewModelScope.launch {
             val updated = repo.addHolidayRange(name, from, to)
@@ -729,9 +873,149 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>().applicationContext
+            val updated = autoBackupStore.updateConfig { current ->
+                current.copy(enabled = enabled, lastBackupError = null)
+            }
+            AutoBackupManager.syncSchedule(ctx, updated)
+            if (enabled) {
+                showMessage("Auto-backup enabled (${updated.frequency.label}).")
+                if (updated.lastBackupEpochMillis <= 0L) {
+                    runAutoBackupInternal(showToast = false)
+                }
+            } else {
+                showMessage("Auto-backup turned off.")
+            }
+        }
+    }
+
+    fun setAutoBackupFrequency(frequency: AutoBackupFrequency) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>().applicationContext
+            val updated = autoBackupStore.updateConfig { current ->
+                current.copy(frequencyId = frequency.id)
+            }
+            AutoBackupManager.syncSchedule(ctx, updated)
+            showMessage("Auto-backup duration set to ${frequency.label} (${frequency.subtitle.lowercase()}).")
+        }
+    }
+
+    fun toggleAutoBackupModule(module: BackupModule) {
+        viewModelScope.launch {
+            val currentModules = autoBackupStore.getConfig().selectedModules
+            if (module in currentModules && currentModules.size <= 1) {
+                showMessage("Keep at least one category selected for auto-backup.")
+                return@launch
+            }
+            val nextModules = if (module in currentModules) {
+                currentModules - module
+            } else {
+                currentModules + module
+            }
+            autoBackupStore.updateConfig { current ->
+                current.copy(includedModuleIds = BackupModule.entries.filter { it in nextModules }.map { it.id })
+            }
+        }
+    }
+
+    fun setAutoBackupCustomFolder(uri: Uri?, label: String?) {
+        viewModelScope.launch {
+            autoBackupStore.updateConfig { current ->
+                current.copy(
+                    customFolderUri = uri?.toString(),
+                    customFolderLabel = label,
+                    lastBackupError = null
+                )
+            }
+            if (uri != null) {
+                showMessage("Auto-backups will also copy to ${label ?: "selected folder"}.")
+            } else {
+                showMessage("Cleared custom folder. Auto-backups remain in app storage.")
+            }
+        }
+    }
+
+    fun runAutoBackupNow() {
+        viewModelScope.launch {
+            runAutoBackupInternal(showToast = true)
+        }
+    }
+
+    private suspend fun runAutoBackupInternal(showToast: Boolean) {
+        if (_isRunningAutoBackup.value) return
+        _isRunningAutoBackup.value = true
+        val ctx = getApplication<Application>().applicationContext
+        try {
+            val outcome = AutoBackupManager.runBackupNow(ctx, force = true)
+            val refreshed = withContext(Dispatchers.IO) {
+                AutoBackupManager.listSavedAutoBackups(ctx)
+            }
+            _autoBackupFiles.value = refreshed
+            if (showToast) {
+                outcome.onSuccess { record ->
+                    showMessage("Auto-backup saved (${AutoBackupStore.formatFileSize(record.sizeBytes)}).")
+                }.onFailure { err ->
+                    showMessage("Auto-backup failed: ${err.message}")
+                }
+            }
+        } finally {
+            _isRunningAutoBackup.value = false
+        }
+    }
+
+    fun inspectAutoBackupForRestore(record: AutoBackupRecord) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>().applicationContext
+            val bytes = withContext(Dispatchers.IO) {
+                AutoBackupManager.readAutoBackupBytes(ctx, record.fileName)
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                showMessage("Could not read auto-backup file.")
+                return@launch
+            }
+            ModularBackupArchiver.inspectBackupBytes(bytes)
+                .onSuccess { parsed ->
+                    _pendingBackupImport.value = parsed.copy(
+                        sourceFormatLabel = "Auto-Backup ZIP (${record.fileName})"
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Auto-backup archive could not be read.")
+                }
+        }
+    }
+
+    fun deleteAutoBackup(record: AutoBackupRecord) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>().applicationContext
+            val deleted = withContext(Dispatchers.IO) {
+                AutoBackupManager.deleteAutoBackup(ctx, record.fileName)
+            }
+            _autoBackupFiles.value = withContext(Dispatchers.IO) {
+                AutoBackupManager.listSavedAutoBackups(ctx)
+            }
+            if (deleted) {
+                showMessage("Deleted auto-backup.")
+            }
+        }
+    }
+
+    fun readAutoBackupBytes(record: AutoBackupRecord): ByteArray? {
+        return AutoBackupManager.readAutoBackupBytes(
+            getApplication<Application>().applicationContext,
+            record.fileName
+        )
+    }
+
     fun refreshSystemSurfacesNow() {
         viewModelScope.launch {
             syncSystemSurfaces(appData.value, LocalDateTime.now())
+            val ctx = getApplication<Application>().applicationContext
+            _autoBackupFiles.value = withContext(Dispatchers.IO) {
+                AutoBackupManager.listSavedAutoBackups(ctx)
+            }
         }
     }
 

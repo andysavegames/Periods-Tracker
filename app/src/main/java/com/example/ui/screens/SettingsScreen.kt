@@ -64,17 +64,25 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AutoBackupConfig
+import com.example.data.AutoBackupFrequency
+import com.example.data.AutoBackupRecord
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParseResult
+import com.example.domain.ComputerLabComparator
+import com.example.domain.LabFreeRule
 import com.example.domain.SpreadsheetImportResult
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.ui.components.AddHolidayRangeDialog
+import com.example.ui.components.AutoBackupCard
 import com.example.ui.components.BellScheduleEditorCard
+import com.example.ui.components.ComputerLabSettingsCard
 import com.example.ui.components.CreateModularBackupDialog
 import com.example.ui.components.ParsedBellReviewDialog
 import com.example.ui.components.PasteTimetableTextDialog
 import com.example.ui.components.RestoreBackupDialog
+import com.example.ui.components.WeeklyLabMatchesDialog
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.NavyHero
@@ -109,6 +117,25 @@ fun SettingsScreen(
     onCopyAndShareBackup: (shareAlso: Boolean) -> Unit,
     onRestoreBackupJson: (String) -> Unit,
     onPickBackupFile: () -> Unit,
+    autoBackupConfig: AutoBackupConfig = AutoBackupConfig(),
+    autoBackupFiles: List<AutoBackupRecord> = emptyList(),
+    isRunningAutoBackup: Boolean = false,
+    onToggleAutoBackupEnabled: (Boolean) -> Unit = {},
+    onSelectAutoBackupFrequency: (AutoBackupFrequency) -> Unit = {},
+    onToggleAutoBackupModule: (BackupModule) -> Unit = {},
+    onPickAutoBackupFolder: () -> Unit = {},
+    onClearAutoBackupFolder: () -> Unit = {},
+    onRunAutoBackupNow: () -> Unit = {},
+    onRestoreAutoBackup: (AutoBackupRecord) -> Unit = {},
+    onShareAutoBackup: (AutoBackupRecord) -> Unit = {},
+    onDeleteAutoBackup: (AutoBackupRecord) -> Unit = {},
+    isScanningLabTeacherImage: Boolean = false,
+    onToggleLabFreeEnabled: (Boolean) -> Unit = {},
+    onSelectLabFreeRule: (LabFreeRule) -> Unit = {},
+    onUploadLabTeacherPhoto: () -> Unit = {},
+    onParseLabTeacherText: (String) -> Unit = {},
+    onEditLabTeacherGrid: () -> Unit = {},
+    onClearLabTeacherTimetable: () -> Unit = {},
     onResetTimetable: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -120,6 +147,8 @@ fun SettingsScreen(
     var showCreateBackupDialog by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
     var showPasteTimetableDialog by remember { mutableStateOf(false) }
+    var showPasteLabTextDialog by remember { mutableStateOf(false) }
+    var showWeeklyLabMatchesDialog by remember { mutableStateOf(false) }
     var showLockScreenGuide by remember { mutableStateOf(false) }
     var resetArmed by remember { mutableStateOf(false) }
 
@@ -488,6 +517,19 @@ fun SettingsScreen(
                 }
             }
 
+            // 6b. Computer Lab free checker (compare another teacher's timetable photo)
+            ComputerLabSettingsCard(
+                appData = appData,
+                isScanningPhoto = isScanningLabTeacherImage,
+                onToggleEnabled = onToggleLabFreeEnabled,
+                onSelectRule = onSelectLabFreeRule,
+                onUploadTeacherPhoto = onUploadLabTeacherPhoto,
+                onOpenPasteText = { showPasteLabTextDialog = true },
+                onEditSavedGrid = onEditLabTeacherGrid,
+                onViewWeeklyMatches = { showWeeklyLabMatchesDialog = true },
+                onClearTeacherTimetable = onClearLabTeacherTimetable
+            )
+
             // 7. Backup & Restore (Modular ZIP + Selective Restore + Legacy JSON)
             SettingsSectionCard(title = "Backup & Restore") {
                 Text(
@@ -557,6 +599,23 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            // 7b. Scheduled Auto-Backup (Daily, Weekly, Monthly)
+            AutoBackupCard(
+                config = autoBackupConfig,
+                savedBackups = autoBackupFiles,
+                isRunning = isRunningAutoBackup,
+                use24h = appData.h24,
+                onToggleEnabled = onToggleAutoBackupEnabled,
+                onSelectFrequency = onSelectAutoBackupFrequency,
+                onToggleModule = onToggleAutoBackupModule,
+                onPickCustomFolder = onPickAutoBackupFolder,
+                onClearCustomFolder = onClearAutoBackupFolder,
+                onRunBackupNow = onRunAutoBackupNow,
+                onRestoreBackup = onRestoreAutoBackup,
+                onShareBackup = onShareAutoBackup,
+                onDeleteBackup = onDeleteAutoBackup
+            )
 
             // 8. Reset to original timetable (two taps to confirm, keeps theme)
             SettingsSectionCard(title = "Reset") {
@@ -630,6 +689,29 @@ fun SettingsScreen(
                 showPasteTimetableDialog = false
                 onParseTimetableText(raw)
             }
+        )
+    }
+
+    if (showPasteLabTextDialog) {
+        PasteTimetableTextDialog(
+            onDismiss = { showPasteLabTextDialog = false },
+            onParse = { raw ->
+                showPasteLabTextDialog = false
+                onParseLabTeacherText(raw)
+            }
+        )
+    }
+
+    if (showWeeklyLabMatchesDialog) {
+        val activeRule = LabFreeRule.fromId(appData.labFreeRule)
+        val summary = remember(appData.tt, appData.labTeacherTt, activeRule) {
+            ComputerLabComparator.computeWeeklyComparison(appData.tt, appData.labTeacherTt, activeRule)
+        }
+        WeeklyLabMatchesDialog(
+            teacherLabel = appData.labTeacherName,
+            rule = activeRule,
+            summary = summary,
+            onDismiss = { showWeeklyLabMatchesDialog = false }
         )
     }
 

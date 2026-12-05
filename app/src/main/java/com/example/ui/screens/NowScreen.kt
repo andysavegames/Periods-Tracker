@@ -59,12 +59,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.ComputerLabLiveStatus
 import com.example.domain.HeroStyle
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
 import com.example.domain.ScheduleEngine
 import com.example.domain.UpNextInfo
 import com.example.model.AppData
+import com.example.ui.components.NowComputerLabStatusCard
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.CountdownHeroStyle
@@ -91,6 +93,7 @@ fun NowScreen(
     onToggleMuteToday: () -> Unit,
     onCopyBackupFromNudge: () -> Unit,
     onDismissBackupNudge: () -> Unit,
+    liveLabStatus: ComputerLabLiveStatus? = null,
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -214,6 +217,14 @@ fun NowScreen(
                 liveState = liveState,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // Computer Lab Free / Busy live status card (shown during Class 3–5 periods when enabled)
+            liveLabStatus?.let { labStatus ->
+                NowComputerLabStatusCard(
+                    status = labStatus,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             // Up Next Card (redesigned for instant hallway clarity)
             liveState.upNext?.let { upNext ->

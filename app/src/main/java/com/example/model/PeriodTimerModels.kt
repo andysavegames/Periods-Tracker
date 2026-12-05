@@ -61,7 +61,11 @@ data class AppData(
     val hiddenNoteGrades: List<String> = emptyList(),
     val hiddenNoteSections: List<String> = emptyList(),
     val hiddenNoteSubjects: List<String> = emptyList(),
-    val hiddenNoteKeys: List<String> = emptyList()
+    val hiddenNoteKeys: List<String> = emptyList(),
+    val labFreeEnabled: Boolean = false,
+    val labFreeRule: String = "free_or_non_computer", // "free_only" or "free_or_non_computer"
+    val labTeacherName: String = "",
+    val labTeacherTt: Map<String, List<String>> = emptyMap()
 )
 
 object SlotType {

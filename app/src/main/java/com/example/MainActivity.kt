@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -87,10 +88,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alerts.AlertScheduler
 import com.example.alerts.DeepLinkActions
 import com.example.alerts.NotificationHelper
+import com.example.domain.LabFreeRule
 import com.example.domain.ModularBackupArchiver
 import com.example.domain.ScheduleEngine
 import com.example.ui.AppTab
 import com.example.ui.PeriodTimerViewModel
+import com.example.ui.components.ComputerLabReviewCompareDialog
 import com.example.ui.components.ParsedTimetableReviewDialog
 import com.example.ui.components.PeriodEditSheet
 import com.example.ui.components.SelectiveBackupImportDialog
@@ -163,8 +166,14 @@ private fun PeriodTimerAppShell(
     val pendingBellParse by viewModel.pendingBellParse.collectAsStateWithLifecycle()
     val isScanningTimetableImage by viewModel.isScanningTimetableImage.collectAsStateWithLifecycle()
     val pendingTimetableParse by viewModel.pendingTimetableParse.collectAsStateWithLifecycle()
+    val isScanningLabTeacherImage by viewModel.isScanningLabTeacherImage.collectAsStateWithLifecycle()
+    val pendingLabTeacherParse by viewModel.pendingLabTeacherParse.collectAsStateWithLifecycle()
+    val liveLabStatus by viewModel.liveLabStatus.collectAsStateWithLifecycle()
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
     val draftState by viewModel.draftState.collectAsStateWithLifecycle()
+    val autoBackupConfig by viewModel.autoBackupConfig.collectAsStateWithLifecycle()
+    val autoBackupFiles by viewModel.autoBackupFiles.collectAsStateWithLifecycle()
+    val isRunningAutoBackup by viewModel.isRunningAutoBackup.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -215,6 +224,20 @@ private fun PeriodTimerAppShell(
         }
     }
 
+    // Zero-permission SAF folder picker for optional Auto-Backup folder mirroring
+    val autoBackupFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(treeUri, flags)
+            }
+            val label = resolveTreeFolderLabel(treeUri)
+            viewModel.setAutoBackupCustomFolder(treeUri, label)
+        }
+    }
+
     // Zero-permission Android Photo Picker for scanning bell notice images offline
     val bellNoticePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -230,6 +253,15 @@ private fun PeriodTimerAppShell(
     ) { uri ->
         if (uri != null) {
             viewModel.scanTimetableImage(uri)
+        }
+    }
+
+    // Zero-permission Android Photo Picker for uploading another teacher's timetable photo (Computer Lab free)
+    val labTeacherPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.scanLabTeacherTimetablePhoto(uri)
         }
     }
 
@@ -422,7 +454,8 @@ private fun PeriodTimerAppShell(
                             onOpenWidgetView = onLaunchDeskMode,
                             onToggleMuteToday = viewModel::toggleMuteToday,
                             onCopyBackupFromNudge = { copyBackupAction(true) },
-                            onDismissBackupNudge = viewModel::dismissBackupNudge
+                            onDismissBackupNudge = viewModel::dismissBackupNudge,
+                            liveLabStatus = liveLabStatus
                         )
 
                         AppTab.DAY -> DayScreen(
@@ -544,6 +577,45 @@ private fun PeriodTimerAppShell(
                                     )
                                 )
                             },
+                            autoBackupConfig = autoBackupConfig,
+                            autoBackupFiles = autoBackupFiles,
+                            isRunningAutoBackup = isRunningAutoBackup,
+                            onToggleAutoBackupEnabled = viewModel::setAutoBackupEnabled,
+                            onSelectAutoBackupFrequency = viewModel::setAutoBackupFrequency,
+                            onToggleAutoBackupModule = viewModel::toggleAutoBackupModule,
+                            onPickAutoBackupFolder = {
+                                autoBackupFolderPicker.launch(null)
+                            },
+                            onClearAutoBackupFolder = {
+                                viewModel.setAutoBackupCustomFolder(null, null)
+                            },
+                            onRunAutoBackupNow = viewModel::runAutoBackupNow,
+                            onRestoreAutoBackup = viewModel::inspectAutoBackupForRestore,
+                            onShareAutoBackup = { record ->
+                                val bytes = viewModel.readAutoBackupBytes(record)
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    shareBinaryExportAction(
+                                        record.fileName,
+                                        "application/zip",
+                                        "Period Timer Auto-Backup",
+                                        bytes
+                                    )
+                                } else {
+                                    viewModel.showMessage("Could not read auto-backup file.")
+                                }
+                            },
+                            onDeleteAutoBackup = viewModel::deleteAutoBackup,
+                            isScanningLabTeacherImage = isScanningLabTeacherImage,
+                            onToggleLabFreeEnabled = viewModel::setLabFreeEnabled,
+                            onSelectLabFreeRule = viewModel::setLabFreeRule,
+                            onUploadLabTeacherPhoto = {
+                                labTeacherPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
+                            onEditLabTeacherGrid = viewModel::openLabTeacherGridEditor,
+                            onClearLabTeacherTimetable = viewModel::clearLabTeacherTimetable,
                             onResetTimetable = viewModel::resetToOriginalTimetable,
                             onShowMessage = viewModel::showMessage
                         )
@@ -606,6 +678,20 @@ private fun PeriodTimerAppShell(
             onDismiss = viewModel::dismissPendingTimetableParse,
             onApply = { editedGrid, detectedTitle ->
                 viewModel.applyScannedWeeklyTimetable(editedGrid, detectedTitle)
+            }
+        )
+    }
+
+    // Computer Lab Free — Review, Pick Rule & Compare Dialog (shown on every new teacher upload or edit)
+    pendingLabTeacherParse?.let { parsed ->
+        ComputerLabReviewCompareDialog(
+            result = parsed,
+            myTimetable = appData.tt,
+            initialTeacherName = appData.labTeacherName,
+            initialRule = LabFreeRule.fromId(appData.labFreeRule),
+            onDismiss = viewModel::dismissPendingLabTeacherParse,
+            onApply = { editedGrid, teacherName, selectedRule ->
+                viewModel.applyLabTeacherComparison(editedGrid, teacherName, selectedRule)
             }
         )
     }
@@ -755,4 +841,11 @@ private fun resolveDisplayName(context: Context, uri: Uri): String? {
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }.getOrNull() ?: uri.lastPathSegment
+}
+
+private fun resolveTreeFolderLabel(uri: Uri): String {
+    val raw = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        ?: uri.lastPathSegment
+        ?: "Selected folder"
+    return raw.substringAfter(':').ifBlank { raw }
 }

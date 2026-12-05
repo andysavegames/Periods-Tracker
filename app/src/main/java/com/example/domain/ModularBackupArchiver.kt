@@ -88,7 +88,11 @@ data class HolidaysSettingsBackupPayload(
     val h24: Boolean = false,
     val snd: Boolean = false,
     val ongoing: Boolean = true,
-    val deskLock: Boolean = true
+    val deskLock: Boolean = true,
+    val labFreeEnabled: Boolean = false,
+    val labFreeRule: String = "free_or_non_computer",
+    val labTeacherName: String = "",
+    val labTeacherTt: Map<String, List<String>> = emptyMap()
 )
 
 data class ParsedBackupArchive(
@@ -274,7 +278,11 @@ object ModularBackupArchiver {
                     h24 = data.h24,
                     snd = data.snd,
                     ongoing = data.ongoing,
-                    deskLock = data.deskLock
+                    deskLock = data.deskLock,
+                    labFreeEnabled = data.labFreeEnabled,
+                    labFreeRule = data.labFreeRule,
+                    labTeacherName = data.labTeacherName,
+                    labTeacherTt = data.labTeacherTt
                 )
                 writeUtf8Entry(zos, FILE_HOLIDAYS_SETTINGS, holidaysSettingsAdapter.toJson(payload))
             }
@@ -345,7 +353,11 @@ object ModularBackupArchiver {
                     h24 = parsed.h24,
                     snd = parsed.snd,
                     ongoing = parsed.ongoing,
-                    deskLock = parsed.deskLock
+                    deskLock = parsed.deskLock,
+                    labFreeEnabled = parsed.labFreeEnabled,
+                    labFreeRule = parsed.labFreeRule,
+                    labTeacherName = parsed.labTeacherName,
+                    labTeacherTt = parsed.labTeacherTt
                 )
             )
         }
@@ -491,7 +503,11 @@ object ModularBackupArchiver {
                     h24 = p.h24,
                     snd = p.snd,
                     ongoing = p.ongoing,
-                    deskLock = p.deskLock
+                    deskLock = p.deskLock,
+                    labFreeEnabled = p.labFreeEnabled,
+                    labFreeRule = p.labFreeRule,
+                    labTeacherName = p.labTeacherName,
+                    labTeacherTt = p.labTeacherTt
                 )
             }
         }
