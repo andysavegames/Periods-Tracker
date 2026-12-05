@@ -28,15 +28,59 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Restore consistent signing keystore
+      - name: Restore or initialize persistent signing keystore
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore.base64 ]; then
-            echo "ERROR: debug.keystore.base64 is missing from the repository." >&2
-            echo "Refusing to generate a random keystore because that causes Android package-conflict errors." >&2
-            exit 1
+          set -euo pipefail
+
+          if [ -f debug.keystore.base64 ]; then
+            echo "Decoding debug.keystore.base64 from repository..."
+            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+          elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Decoding DEBUG_KEYSTORE_BASE64 from GitHub Secrets..."
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > debug.keystore
+          else
+            ASSET_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq '.[] | select(.draft == true and .name == "ci-signing-keystore") | .assets[]? | select(.name == "debug.keystore") | .id' \
+              | head -n 1 || true)
+
+            if [ -n "${ASSET_ID}" ]; then
+              echo "Restoring persistent CI signing keystore (asset ${ASSET_ID})..."
+              gh api -H "Accept: application/octet-stream" \
+                "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" > debug.keystore
+            else
+              echo "Generating persistent CI signing keystore (one-time setup)..."
+              keytool -genkeypair -noprompt -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Period Timer CI,O=PeriodTimer,C=US"
+
+              RELEASE_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+                --jq '.[] | select(.draft == true and .name == "ci-signing-keystore") | .id' \
+                | head -n 1 || true)
+
+              if [ -z "${RELEASE_ID}" ]; then
+                RELEASE_ID=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+                  -f name="ci-signing-keystore" \
+                  -f tag_name="ci-signing-keystore-draft" \
+                  -f body="Internal persistent CI signing keystore used automatically so Period Timer APK updates install over previous builds without uninstalling. Do not delete." \
+                  -F draft=true \
+                  --jq '.id')
+              fi
+
+              curl --fail -sSL -X POST \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "Content-Type: application/octet-stream" \
+                --data-binary @debug.keystore \
+                "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=debug.keystore" > /dev/null
+              echo "Saved persistent CI signing keystore for all future builds."
+            fi
           fi
-          tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
