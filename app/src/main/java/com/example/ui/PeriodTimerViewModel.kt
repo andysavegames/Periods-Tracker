@@ -4,7 +4,10 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.alerts.AlertScheduler
+import com.example.alerts.BellAudioAnnouncer
+import com.example.alerts.BellChimeStyle
 import com.example.alerts.DeepLinkActions
 import com.example.data.AutoBackupConfig
 import com.example.data.AutoBackupFrequency
@@ -20,6 +23,7 @@ import com.example.domain.BellNoticeParseResult
 import com.example.domain.BellNoticeParser
 import com.example.domain.ComputerLabComparator
 import com.example.domain.ComputerLabLiveStatus
+import com.example.domain.GitHubUpdateChecker
 import com.example.domain.LabFreeRule
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
@@ -33,6 +37,7 @@ import com.example.domain.SpreadsheetImporter
 import com.example.domain.TimetableGridOcrScanner
 import com.example.domain.TimetableGridParseResult
 import com.example.domain.TimetableGridParser
+import com.example.domain.UpdateCheckResult
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
@@ -153,6 +158,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _pendingBackupImport = MutableStateFlow<ParsedBackupArchive?>(null)
     val pendingBackupImport: StateFlow<ParsedBackupArchive?> = _pendingBackupImport.asStateFlow()
 
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateCheckResult = MutableStateFlow<UpdateCheckResult?>(null)
+    val updateCheckResult: StateFlow<UpdateCheckResult?> = _updateCheckResult.asStateFlow()
+
     private var lastSyncedPhaseKey: String? = null
 
     init {
@@ -197,6 +208,10 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun stepDay(deltaDays: Long) {
         _selectedDayDate.value = _selectedDayDate.value.plusDays(deltaDays)
+    }
+
+    fun selectDayDate(date: LocalDate) {
+        _selectedDayDate.value = date
     }
 
     fun jumpToToday() {
@@ -454,6 +469,40 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 syncSystemSurfaces(updated)
                 showMessage("Deleted $deletedCount ${if (deletedCount == 1) "note" else "notes"}.")
             }
+        }
+    }
+
+    fun saveSyllabusTrack(grade: String, subject: String, sections: List<String>) {
+        viewModelScope.launch {
+            repo.saveSyllabusTrack(grade, subject, sections)
+            showMessage("Saved syllabus track for Class ${grade.trim()} ${subject.trim().uppercase()}.")
+        }
+    }
+
+    fun deleteSyllabusTrack(trackKey: String) {
+        viewModelScope.launch {
+            repo.deleteSyllabusTrack(trackKey)
+            showMessage("Removed syllabus track.")
+        }
+    }
+
+    fun addSyllabusChapters(trackKey: String, rawTitles: List<String>) {
+        if (rawTitles.isEmpty()) return
+        viewModelScope.launch {
+            repo.addSyllabusChapters(trackKey, rawTitles)
+            showMessage("Added ${rawTitles.size} chapter${if (rawTitles.size == 1) "" else "s"}.")
+        }
+    }
+
+    fun toggleSyllabusChapterSection(trackKey: String, chapterId: String, section: String) {
+        viewModelScope.launch {
+            repo.toggleSyllabusChapterSection(trackKey, chapterId, section)
+        }
+    }
+
+    fun deleteSyllabusChapter(trackKey: String, chapterId: String) {
+        viewModelScope.launch {
+            repo.deleteSyllabusChapter(trackKey, chapterId)
         }
     }
 
@@ -755,6 +804,63 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val updated = repo.updateData(transform)
             syncSystemSurfaces(updated)
+        }
+    }
+
+    fun setCustomBellChime(uri: String, title: String) {
+        viewModelScope.launch {
+            val updated = repo.updateData { current ->
+                current.copy(
+                    snd = true,
+                    chimeStyle = BellChimeStyle.CUSTOM.id,
+                    customChimeUri = uri,
+                    customChimeTitle = title
+                )
+            }
+            syncSystemSurfaces(updated)
+            showMessage("Selected bell chime: ${title.ifBlank { "Phone tone" }}.")
+        }
+    }
+
+    fun previewBellChime() {
+        val current = appData.value
+        val style = BellChimeStyle.fromId(current.chimeStyle)
+        val ctx = getApplication<Application>().applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            BellAudioAnnouncer.playChime(ctx, style, current.customChimeUri)
+        }
+    }
+
+    fun previewSpokenAnnouncement() {
+        val ctx = getApplication<Application>().applicationContext
+        val script = BellAudioAnnouncer.buildSpokenScript(
+            title = "Period IV: COMPUTER 5A",
+            body = "11:55 AM to 12:30 PM, class 5A"
+        )
+        BellAudioAnnouncer.speakAnnouncement(ctx, script)
+    }
+
+    fun checkForGitHubUpdate(rawRepoInput: String) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            try {
+                val trimmed = rawRepoInput.trim()
+                val normalized = GitHubUpdateChecker.normalizeRepoSlug(trimmed)
+                if (normalized != null) {
+                    repo.updateData { it.copy(githubRepo = normalized) }
+                }
+                val result = withContext(Dispatchers.IO) {
+                    GitHubUpdateChecker.checkLatestRelease(
+                        rawRepoInput = trimmed,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        currentVersionCode = BuildConfig.VERSION_CODE
+                    )
+                }
+                _updateCheckResult.value = result
+            } finally {
+                _isCheckingUpdate.value = false
+            }
         }
     }
 

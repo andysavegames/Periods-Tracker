@@ -36,13 +36,26 @@ class PeriodAlertReceiver : BroadcastReceiver() {
                         val title = intent.getStringExtra(DeepLinkActions.EXTRA_ALARM_TITLE).orEmpty()
                         val body = intent.getStringExtra(DeepLinkActions.EXTRA_ALARM_BODY).orEmpty()
                         if (title.isNotBlank()) {
+                            val chimeStyle = BellChimeStyle.fromId(data.chimeStyle)
+                            val useCustomAudio = data.snd && chimeStyle != BellChimeStyle.DEFAULT
                             NotificationHelper.showPeriodAlert(
                                 context = appContext,
                                 notificationId = id,
                                 title = title,
                                 body = body,
-                                withSound = data.snd
+                                withSound = data.snd && !useCustomAudio
                             )
+                            if (useCustomAudio) {
+                                BellAudioAnnouncer.playChime(
+                                    context = appContext,
+                                    style = chimeStyle,
+                                    customUriString = data.customChimeUri
+                                )
+                            }
+                            if (data.voiceAnnounce) {
+                                val script = BellAudioAnnouncer.buildSpokenScript(title, body)
+                                BellAudioAnnouncer.speakAnnouncement(appContext, script)
+                            }
                         }
                     }
                 }

@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.HolidayRange
+import com.example.model.SyllabusSubjectTrack
 import com.example.model.TopicEntry
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -76,7 +77,8 @@ data class NotesBackupPayload(
     val hiddenNoteGrades: List<String> = emptyList(),
     val hiddenNoteSections: List<String> = emptyList(),
     val hiddenNoteSubjects: List<String> = emptyList(),
-    val hiddenNoteKeys: List<String> = emptyList()
+    val hiddenNoteKeys: List<String> = emptyList(),
+    val syllabus: List<SyllabusSubjectTrack> = emptyList()
 )
 
 data class HolidaysSettingsBackupPayload(
@@ -92,7 +94,12 @@ data class HolidaysSettingsBackupPayload(
     val labFreeEnabled: Boolean = false,
     val labFreeRule: String = "free_or_non_computer",
     val labTeacherName: String = "",
-    val labTeacherTt: Map<String, List<String>> = emptyMap()
+    val labTeacherTt: Map<String, List<String>> = emptyMap(),
+    val voiceAnnounce: Boolean = false,
+    val chimeStyle: String = "default",
+    val customChimeUri: String = "",
+    val customChimeTitle: String = "",
+    val githubRepo: String = ""
 )
 
 data class ParsedBackupArchive(
@@ -240,7 +247,8 @@ object ModularBackupArchiver {
                     hiddenNoteGrades = data.hiddenNoteGrades,
                     hiddenNoteSections = data.hiddenNoteSections,
                     hiddenNoteSubjects = data.hiddenNoteSubjects,
-                    hiddenNoteKeys = data.hiddenNoteKeys
+                    hiddenNoteKeys = data.hiddenNoteKeys,
+                    syllabus = data.syllabus
                 )
                 writeUtf8Entry(zos, FILE_NOTES, notesAdapter.toJson(payload))
 
@@ -282,7 +290,12 @@ object ModularBackupArchiver {
                     labFreeEnabled = data.labFreeEnabled,
                     labFreeRule = data.labFreeRule,
                     labTeacherName = data.labTeacherName,
-                    labTeacherTt = data.labTeacherTt
+                    labTeacherTt = data.labTeacherTt,
+                    voiceAnnounce = data.voiceAnnounce,
+                    chimeStyle = data.chimeStyle,
+                    customChimeUri = data.customChimeUri,
+                    customChimeTitle = data.customChimeTitle,
+                    githubRepo = data.githubRepo
                 )
                 writeUtf8Entry(zos, FILE_HOLIDAYS_SETTINGS, holidaysSettingsAdapter.toJson(payload))
             }
@@ -342,7 +355,8 @@ object ModularBackupArchiver {
                     hiddenNoteGrades = parsed.hiddenNoteGrades,
                     hiddenNoteSections = parsed.hiddenNoteSections,
                     hiddenNoteSubjects = parsed.hiddenNoteSubjects,
-                    hiddenNoteKeys = parsed.hiddenNoteKeys
+                    hiddenNoteKeys = parsed.hiddenNoteKeys,
+                    syllabus = parsed.syllabus
                 ),
                 holidaysSettingsPayload = HolidaysSettingsBackupPayload(
                     hr = parsed.hr,
@@ -357,7 +371,12 @@ object ModularBackupArchiver {
                     labFreeEnabled = parsed.labFreeEnabled,
                     labFreeRule = parsed.labFreeRule,
                     labTeacherName = parsed.labTeacherName,
-                    labTeacherTt = parsed.labTeacherTt
+                    labTeacherTt = parsed.labTeacherTt,
+                    voiceAnnounce = parsed.voiceAnnounce,
+                    chimeStyle = parsed.chimeStyle,
+                    customChimeUri = parsed.customChimeUri,
+                    customChimeTitle = parsed.customChimeTitle,
+                    githubRepo = parsed.githubRepo
                 )
             )
         }
@@ -455,7 +474,8 @@ object ModularBackupArchiver {
                         hiddenNoteGrades = p.hiddenNoteGrades,
                         hiddenNoteSections = p.hiddenNoteSections,
                         hiddenNoteSubjects = p.hiddenNoteSubjects,
-                        hiddenNoteKeys = p.hiddenNoteKeys
+                        hiddenNoteKeys = p.hiddenNoteKeys,
+                        syllabus = p.syllabus
                     )
                 } else {
                     // MERGE: keep existing notes and append non-duplicate entries from backup
@@ -480,13 +500,21 @@ object ModularBackupArchiver {
                     val mergedPn = next.pn.toMutableMap().apply {
                         p.pn.forEach { (k, v) -> putIfAbsent(k, v) }
                     }
+                    val mergedSyllabusByKey = linkedMapOf<String, SyllabusSubjectTrack>()
+                    next.syllabus.forEach { mergedSyllabusByKey[it.trackKey] = it }
+                    p.syllabus.forEach { incoming ->
+                        if (!mergedSyllabusByKey.containsKey(incoming.trackKey)) {
+                            mergedSyllabusByKey[incoming.trackKey] = incoming
+                        }
+                    }
                     next = next.copy(
                         tp = mergedTp,
                         pn = mergedPn,
                         hiddenNoteGrades = (next.hiddenNoteGrades + p.hiddenNoteGrades).distinct(),
                         hiddenNoteSections = (next.hiddenNoteSections + p.hiddenNoteSections).distinct(),
                         hiddenNoteSubjects = (next.hiddenNoteSubjects + p.hiddenNoteSubjects).distinct(),
-                        hiddenNoteKeys = (next.hiddenNoteKeys + p.hiddenNoteKeys).distinct()
+                        hiddenNoteKeys = (next.hiddenNoteKeys + p.hiddenNoteKeys).distinct(),
+                        syllabus = mergedSyllabusByKey.values.toList()
                     )
                 }
             }
@@ -507,7 +535,12 @@ object ModularBackupArchiver {
                     labFreeEnabled = p.labFreeEnabled,
                     labFreeRule = p.labFreeRule,
                     labTeacherName = p.labTeacherName,
-                    labTeacherTt = p.labTeacherTt
+                    labTeacherTt = p.labTeacherTt,
+                    voiceAnnounce = p.voiceAnnounce,
+                    chimeStyle = p.chimeStyle,
+                    customChimeUri = p.customChimeUri,
+                    customChimeTitle = p.customChimeTitle,
+                    githubRepo = p.githubRepo
                 )
             }
         }

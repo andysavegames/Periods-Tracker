@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.alerts.BellAudioAnnouncer
+import com.example.alerts.BellChimeStyle
 import com.example.alerts.NotificationHelper
 import com.example.data.AutoBackupConfig
 import com.example.data.AutoBackupFrequency
@@ -15,10 +17,12 @@ import com.example.domain.ComputerLabComparator
 import com.example.domain.ComputerLabLiveStatus
 import com.example.domain.ExportableClassNotes
 import com.example.domain.ExportableDayReminder
+import com.example.domain.GitHubUpdateChecker
 import com.example.domain.HeroStyle
 import com.example.domain.LabFreeRule
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.ModularBackupArchiver
+import com.example.domain.MonthlyCalendarBuilder
 import com.example.domain.NotesExporter
 import com.example.domain.NotesHierarchyBuilder
 import com.example.domain.NotesImportMode
@@ -28,6 +32,7 @@ import com.example.domain.OcrTextPiece
 import com.example.domain.SavedNotesFilter
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
+import com.example.domain.SyllabusSyncEngine
 import com.example.domain.TimetableGridParser
 import com.example.model.AppData
 import com.example.model.BellSlot
@@ -46,6 +51,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -1128,6 +1134,142 @@ class PeriodTimerAcceptanceTest {
         assertNull(switchedToDefault.activeProfile)
         assertFalse(switchedToDefault.sched.containsKey(ScheduleEngine.isoDate(today)))
         assertEquals(DefaultSeedData.WINTER_PRESET_NAME, switchedToDefault.sched[ScheduleEngine.isoDate(futureExamDate)])
+    }
+
+    @Test
+    fun check22_newFeatures_updateCheckerVoiceCalendarAndSyllabusSync() {
+        // 1. GitHub Releases Update Checker: slug normalization, semantic version compare, and release JSON parsing
+        assertEquals("teacher/period-timer", GitHubUpdateChecker.normalizeRepoSlug("https://github.com/teacher/period-timer"))
+        assertEquals("teacher/period-timer", GitHubUpdateChecker.normalizeRepoSlug("github.com/teacher/period-timer/releases"))
+        assertEquals("teacher/period-timer", GitHubUpdateChecker.normalizeRepoSlug("teacher/period-timer.git"))
+        assertNull(GitHubUpdateChecker.normalizeRepoSlug("invalid-slug-only"))
+
+        assertTrue(GitHubUpdateChecker.isRemoteNewer("1.0.5", 5, "v1.0.6"))
+        assertTrue(GitHubUpdateChecker.isRemoteNewer("1.0.9", 9, "v1.1.0"))
+        assertFalse(GitHubUpdateChecker.isRemoteNewer("1.0.5", 5, "v1.0.5"))
+        assertFalse(GitHubUpdateChecker.isRemoteNewer("1.0.5", 5, "v1.0.4"))
+
+        val sampleReleaseJson = """
+            {
+              "tag_name": "v1.0.12",
+              "name": "Period Timer v1.0.12",
+              "body": "Added Monthly Calendar and Syllabus Sync",
+              "published_at": "2026-12-05T10:00:00Z",
+              "html_url": "https://github.com/teacher/period-timer/releases/tag/v1.0.12",
+              "assets": [
+                {
+                  "name": "PeriodTimer-v1.0.12.apk",
+                  "browser_download_url": "https://github.com/teacher/period-timer/releases/download/v1.0.12/PeriodTimer-v1.0.12.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedRelease = GitHubUpdateChecker.parseLatestReleaseJson(sampleReleaseJson).getOrThrow()
+        assertEquals("v1.0.12", parsedRelease.tagName)
+        assertEquals("2026-12-05", parsedRelease.publishedAt)
+        assertEquals(
+            "https://github.com/teacher/period-timer/releases/download/v1.0.12/PeriodTimer-v1.0.12.apk",
+            parsedRelease.apkDownloadUrl
+        )
+
+        // 2. Spoken Bell Announcements & Chime Styles
+        assertEquals(BellChimeStyle.SCHOOL_BELL, BellChimeStyle.fromId("school_bell"))
+        assertEquals(BellChimeStyle.DEFAULT, BellChimeStyle.fromId("unknown_style"))
+        val startScript = BellAudioAnnouncer.buildSpokenScript(
+            title = "Period IV: COMPUTER 5A",
+            body = "11:55 AM to 12:30 PM, class 5A"
+        )
+        assertEquals("Period 4. COMPUTER 5A.", startScript)
+        val warnScript = BellAudioAnnouncer.buildSpokenScript(
+            title = "5 min left in Period III",
+            body = "GO TO: Period IV  •  COMPUTER  →  Class 5A  (11:55 AM)"
+        )
+        assertTrue(warnScript.contains("5 minutes left in Period 3"))
+        assertTrue(warnScript.contains("Next class"))
+        assertTrue(warnScript.contains("Period 4"))
+
+        // 3. Monthly Calendar View builder
+        val decMonth = YearMonth.of(2026, 12)
+        val today = LocalDate.of(2026, 12, 5)
+        val calendarData = defaultData.copy(
+            hr = listOf(HolidayRange(a = "2026-12-25", b = "2026-12-26", n = "Winter Break")),
+            hol = mapOf("2026-12-10" to true),
+            sched = mapOf("2026-12-15" to DefaultSeedData.WINTER_PRESET_NAME),
+            ov = mapOf("2026-12-16" to mapOf("0" to "COMPUTER 5A")),
+            pn = mapOf("2026-12-17-1" to "Bring lab worksheets")
+        )
+        val grid = MonthlyCalendarBuilder.buildMonth(calendarData, decMonth, selectedDate = today, today = today)
+        assertTrue(grid.weeks.all { it.size == 7 })
+        assertEquals(3, grid.holidayDayCount) // Dec 10, Dec 25, Dec 26
+        assertEquals(1, grid.customBellDayCount) // Dec 15
+        assertEquals(2, grid.modifiedDayCount) // Dec 16 (ov) + Dec 17 (pn)
+        val dec25Cell = grid.weeks.flatten().first { it.date == LocalDate.of(2026, 12, 25) }
+        assertTrue(dec25Cell.isHoliday)
+        assertEquals("Winter Break", dec25Cell.holidayLabel)
+        val dec15Cell = grid.weeks.flatten().first { it.date == LocalDate.of(2026, 12, 15) }
+        assertEquals(DefaultSeedData.WINTER_PRESET_NAME, dec15Cell.customBellName)
+
+        // 4. Syllabus / Chapter Sync Tracker (Compare Sections)
+        val discovered = SyllabusSyncEngine.discoverTimetableTracks(defaultData)
+        val grade5Comp = discovered.firstOrNull { it.grade == "5" && it.subject == "COMPUTER" }
+        assertNotNull(grade5Comp)
+        assertEquals(listOf("5A", "5B"), grade5Comp!!.sections)
+
+        var tracks = SyllabusSyncEngine.upsertTrack(emptyList(), "5", "COMPUTER", listOf("5A", "5B"))
+        val trackKey = tracks.first().trackKey
+        tracks = SyllabusSyncEngine.addChaptersBulk(
+            tracks,
+            trackKey,
+            listOf("Ch 1: Basics", "Ch 2: Keyboard", "Ch 3: Paint")
+        )
+        val ch1Id = tracks.first().chapters[0].id
+        val ch2Id = tracks.first().chapters[1].id
+
+        // Mark Ch 1 done for 5A & 5B -> In sync (1/3)
+        tracks = SyllabusSyncEngine.toggleChapterSection(tracks, trackKey, ch1Id, "5A")
+        tracks = SyllabusSyncEngine.toggleChapterSection(tracks, trackKey, ch1Id, "5B")
+        val synced = SyllabusSyncEngine.analyzeTrack(tracks.first())
+        assertTrue(synced.isInSync)
+        assertEquals(0, synced.gapChapters)
+        assertTrue(synced.syncBadgeText.contains("In sync"))
+
+        // Mark Ch 2 done only for 5A -> Out of sync (5B behind by 1 chapter)
+        tracks = SyllabusSyncEngine.toggleChapterSection(tracks, trackKey, ch2Id, "5A")
+        val lagging = SyllabusSyncEngine.analyzeTrack(tracks.first())
+        assertFalse(lagging.isInSync)
+        assertEquals("5A", lagging.aheadSection)
+        assertEquals("5B", lagging.behindSection)
+        assertEquals(1, lagging.gapChapters)
+        assertTrue(lagging.syncBadgeText.contains("5B behind by 1"))
+        assertTrue(lagging.catchUpSummary?.contains("Ch 2: Keyboard") == true)
+
+        // 5. Modular Backup ZIP round-trips new voice/chime/repo/syllabus fields cleanly
+        val richData = calendarData.copy(
+            voiceAnnounce = true,
+            chimeStyle = BellChimeStyle.SOFT_CHIME.id,
+            customChimeUri = "content://media/internal/audio/media/42",
+            customChimeTitle = "Argon",
+            githubRepo = "teacher/period-timer",
+            syllabus = tracks
+        )
+        val zipBytes = ModularBackupArchiver.createBackupZipBytes(
+            data = richData,
+            selectedModules = BackupModule.entries.toSet(),
+            exportDate = today
+        )
+        val parsedArchive = ModularBackupArchiver.inspectBackupBytes(zipBytes).getOrThrow()
+        val restored = ModularBackupArchiver.applySelectiveImport(
+            current = DefaultSeedData.createDefaultAppData(),
+            archive = parsedArchive,
+            selectedModules = setOf(BackupModule.NOTES, BackupModule.HOLIDAYS_SETTINGS),
+            notesImportMode = NotesImportMode.REPLACE
+        )
+        assertTrue(restored.voiceAnnounce)
+        assertEquals(BellChimeStyle.SOFT_CHIME.id, restored.chimeStyle)
+        assertEquals("Argon", restored.customChimeTitle)
+        assertEquals("teacher/period-timer", restored.githubRepo)
+        assertEquals(1, restored.syllabus.size)
+        assertEquals(3, restored.syllabus.first().chapters.size)
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

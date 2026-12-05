@@ -97,6 +97,7 @@ import com.example.domain.SavedNotesFilter
 import com.example.domain.ScheduleEngine
 import com.example.domain.SectionNotesGroup
 import com.example.domain.SubjectNotesEntry
+import com.example.domain.SyllabusSyncEngine
 import com.example.model.AppData
 import com.example.model.DefaultSeedData
 import com.example.model.TopicEntry
@@ -105,6 +106,7 @@ import com.example.ui.components.BulkDeleteNotesConfirmDialog
 import com.example.ui.components.EditClassTopicDialog
 import com.example.ui.components.ExportNotesDialog
 import com.example.ui.components.ManageHiddenNotesDialog
+import com.example.ui.components.SyllabusSyncView
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.MintCountdown
@@ -151,8 +153,14 @@ fun NotesScreen(
     onClearAddDraft: (preselectedClassKey: String?) -> Unit = {},
     onAutoSaveEditDraft: (classKey: String, index: Int, dateLabel: String, topicText: String) -> Unit = { _, _, _, _ -> },
     onClearEditDraft: () -> Unit = {},
+    onSaveSyllabusTrack: (grade: String, subject: String, sections: List<String>) -> Unit = { _, _, _ -> },
+    onDeleteSyllabusTrack: (trackKey: String) -> Unit = {},
+    onAddSyllabusChapters: (trackKey: String, rawTitles: List<String>) -> Unit = { _, _ -> },
+    onToggleSyllabusChapterSection: (trackKey: String, chapterId: String, section: String) -> Unit = { _, _, _ -> },
+    onDeleteSyllabusChapter: (trackKey: String, chapterId: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    var notesSubTab by remember { mutableStateOf(0) } // 0 = Class Notes, 1 = Syllabus Sync
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SavedNotesFilter.ALL) }
     var dialogState by remember { mutableStateOf<TopicDialogState?>(null) }
@@ -208,10 +216,18 @@ fun NotesScreen(
         }
     }
 
-    // Back button exits Select Mode before switching tabs
-    BackHandler(enabled = isSelectMode) {
-        isSelectMode = false
-        selectedNotes.clear()
+    // Back button exits Select Mode or returns from Syllabus Sync to Class Notes
+    BackHandler(enabled = isSelectMode || notesSubTab == 1) {
+        if (isSelectMode) {
+            isSelectMode = false
+            selectedNotes.clear()
+        } else {
+            notesSubTab = 0
+        }
+    }
+
+    val outOfSyncSyllabusCount = remember(appData.syllabus) {
+        appData.syllabus.count { !SyllabusSyncEngine.analyzeTrack(it).isInSync }
     }
 
     val totalVisibleNoteCount = visibleEntries.sumOf { it.topics.size }
@@ -275,23 +291,119 @@ fun NotesScreen(
 
     val canExportAll = visibleEntries.isNotEmpty() || todayPeriodNotes.isNotEmpty()
 
-    Box(
+    Column(
         modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .testTag("notes_list"),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = if (isSelectMode) 96.dp else 20.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        if (!isSelectMode) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, cardBorderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val notesActive = notesSubTab == 0
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (notesActive) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        shadowElevation = if (notesActive) 1.dp else 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clickable { notesSubTab = 0 }
+                            .testTag("notes_subtab_class_notes")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Class Notes",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (notesActive) FontWeight.Bold else FontWeight.Medium,
+                                color = if (notesActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    val syllabusActive = notesSubTab == 1
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (syllabusActive) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        shadowElevation = if (syllabusActive) 1.dp else 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clickable { notesSubTab = 1 }
+                            .testTag("notes_subtab_syllabus_sync")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Syllabus Sync",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (syllabusActive) FontWeight.Bold else FontWeight.Medium,
+                                color = if (syllabusActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (outOfSyncSyllabusCount > 0) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BusYellow
+                                ) {
+                                    Text(
+                                        text = outOfSyncSyllabusCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BusYellowDarkInk,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (notesSubTab == 1 && !isSelectMode) {
+            SyllabusSyncView(
+                appData = appData,
+                onSaveTrack = onSaveSyllabusTrack,
+                onDeleteTrack = onDeleteSyllabusTrack,
+                onAddChapters = onAddSyllabusChapters,
+                onToggleChapterSection = onToggleSyllabusChapterSection,
+                onDeleteChapter = onDeleteSyllabusChapter,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 640.dp)
+                        .testTag("notes_list"),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = if (isSelectMode) 96.dp else 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
             // Header Summary Banner OR Select Mode Toolbar
             item(key = "notes_header") {
                 if (isSelectMode) {
@@ -557,7 +669,7 @@ fun NotesScreen(
         }
 
         // Sticky Docked Bulk Action Bar in Select Mode
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = isSelectMode,
             enter = slideInVertically(initialOffsetY = { it }),
             exit = slideOutVertically(targetOffsetY = { it }),
@@ -628,6 +740,8 @@ fun NotesScreen(
                     }
                 }
             }
+        }
+        }
         }
     }
 

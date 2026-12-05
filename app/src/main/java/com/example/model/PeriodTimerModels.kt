@@ -36,6 +36,26 @@ data class TopicEntry(
 )
 
 /**
+ * Single chapter/unit inside a grade+subject syllabus track, with section-level completion tracking.
+ */
+data class SyllabusChapter(
+    val id: String,
+    val title: String,
+    val completedSections: List<String> = emptyList()
+)
+
+/**
+ * Syllabus & chapter sync track comparing parallel sections (e.g., 5A vs 5B) for one grade + subject.
+ */
+data class SyllabusSubjectTrack(
+    val trackKey: String,
+    val grade: String,
+    val subject: String,
+    val sections: List<String> = emptyList(),
+    val chapters: List<SyllabusChapter> = emptyList()
+)
+
+/**
  * Canonical offline document persisted in DataStore and exported/imported verbatim as JSON backup.
  */
 data class AppData(
@@ -65,7 +85,13 @@ data class AppData(
     val labFreeEnabled: Boolean = false,
     val labFreeRule: String = "free_or_non_computer", // "free_only" or "free_or_non_computer"
     val labTeacherName: String = "",
-    val labTeacherTt: Map<String, List<String>> = emptyMap()
+    val labTeacherTt: Map<String, List<String>> = emptyMap(),
+    val voiceAnnounce: Boolean = false,
+    val chimeStyle: String = "default", // "default", "school_bell", "soft_chime", "double_tone", "custom"
+    val customChimeUri: String = "",
+    val customChimeTitle: String = "",
+    val githubRepo: String = "",
+    val syllabus: List<SyllabusSubjectTrack> = emptyList()
 )
 
 object SlotType {

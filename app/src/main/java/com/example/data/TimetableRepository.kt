@@ -13,6 +13,7 @@ import com.example.domain.NotesImportMode
 import com.example.domain.ParsedBackupArchive
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
+import com.example.domain.SyllabusSyncEngine
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
@@ -293,6 +294,48 @@ class TimetableRepository(private val context: Context) {
             if (removed == 0) current else current.copy(tp = nextTp)
         }
         return updated to deletedCount
+    }
+
+    suspend fun saveSyllabusTrack(
+        grade: String,
+        subject: String,
+        sections: List<String>
+    ): AppData = updateData { current ->
+        current.copy(
+            syllabus = SyllabusSyncEngine.upsertTrack(
+                tracks = current.syllabus,
+                grade = grade,
+                subject = subject,
+                sections = sections
+            )
+        )
+    }
+
+    suspend fun deleteSyllabusTrack(trackKey: String): AppData = updateData { current ->
+        current.copy(syllabus = SyllabusSyncEngine.deleteTrack(current.syllabus, trackKey))
+    }
+
+    suspend fun addSyllabusChapters(trackKey: String, rawTitles: List<String>): AppData = updateData { current ->
+        current.copy(syllabus = SyllabusSyncEngine.addChaptersBulk(current.syllabus, trackKey, rawTitles))
+    }
+
+    suspend fun toggleSyllabusChapterSection(
+        trackKey: String,
+        chapterId: String,
+        section: String
+    ): AppData = updateData { current ->
+        current.copy(
+            syllabus = SyllabusSyncEngine.toggleChapterSection(
+                tracks = current.syllabus,
+                trackKey = trackKey,
+                chapterId = chapterId,
+                section = section
+            )
+        )
+    }
+
+    suspend fun deleteSyllabusChapter(trackKey: String, chapterId: String): AppData = updateData { current ->
+        current.copy(syllabus = SyllabusSyncEngine.deleteChapter(current.syllabus, trackKey, chapterId))
     }
 
     suspend fun swapPeriods(

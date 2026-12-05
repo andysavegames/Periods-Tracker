@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -23,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.EventBusy
@@ -57,6 +63,7 @@ import com.example.domain.ResolvedDaySlot
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.model.SlotType
+import com.example.ui.components.MonthlyCalendarCard
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.EditedBadgeBgDark
@@ -76,6 +83,7 @@ fun DayScreen(
     now: LocalDateTime,
     onPrevDay: () -> Unit,
     onNextDay: () -> Unit,
+    onSelectDate: (LocalDate) -> Unit = {},
     onJumpToToday: () -> Unit,
     onToggleNoSchool: (Boolean) -> Unit,
     onSelectBellSchedule: (String?) -> Unit,
@@ -102,6 +110,7 @@ fun DayScreen(
 
     var scheduleDropdownExpanded by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showMonthCalendar by remember { mutableStateOf(false) }
 
     val isDark = when (appData.theme) {
         "dark" -> true
@@ -171,15 +180,52 @@ fun DayScreen(
                             }
                         }
 
-                        if (selectedDate != today) {
-                            TextButton(
-                                onClick = onJumpToToday,
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .testTag("day_jump_today_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { showMonthCalendar = !showMonthCalendar },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("day_month_calendar_toggle")
                             ) {
-                                Text("Back to Today")
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = "Toggle monthly calendar",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (showMonthCalendar) "Hide month view" else "Month view",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                             }
+                            if (selectedDate != today) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = onJumpToToday,
+                                    modifier = Modifier.testTag("day_jump_today_button")
+                                ) {
+                                    Text("Back to Today")
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showMonthCalendar,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            MonthlyCalendarCard(
+                                appData = appData,
+                                selectedDate = selectedDate,
+                                today = today,
+                                onSelectDate = { picked ->
+                                    onSelectDate(picked)
+                                }
+                            )
                         }
 
                         // No school switch

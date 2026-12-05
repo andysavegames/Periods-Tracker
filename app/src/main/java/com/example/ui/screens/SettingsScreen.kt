@@ -42,11 +42,15 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.LockClock
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,7 +85,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
+import com.example.alerts.BellChimeStyle
 import com.example.data.AutoBackupConfig
 import com.example.data.AutoBackupFrequency
 import com.example.data.AutoBackupRecord
@@ -91,9 +97,11 @@ import com.example.domain.ComputerLabComparator
 import com.example.domain.LabFreeRule
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
+import com.example.domain.UpdateCheckResult
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.ui.components.AddHolidayRangeDialog
+import com.example.ui.components.AppUpdatesCard
 import com.example.ui.components.AutoBackupCard
 import com.example.ui.components.BellScheduleEditorCard
 import com.example.ui.components.ComputerLabSettingsCard
@@ -115,7 +123,8 @@ enum class SettingsGroup {
     BELL_TIMINGS,
     TIMETABLE_HOLIDAYS,
     COMPUTER_LAB,
-    BACKUP_RESET
+    BACKUP_RESET,
+    APP_UPDATES
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -166,6 +175,13 @@ fun SettingsScreen(
     onClearLabTeacherTimetable: () -> Unit = {},
     requestedExpandedGroup: SettingsGroup? = null,
     onConsumeRequestedGroup: () -> Unit = {},
+    isCheckingUpdate: Boolean = false,
+    updateCheckResult: UpdateCheckResult? = null,
+    onCheckForUpdate: (String) -> Unit = {},
+    onOpenExternalUrl: (String) -> Unit = {},
+    onPickCustomBellChime: () -> Unit = {},
+    onPreviewBellChime: () -> Unit = {},
+    onPreviewSpokenAnnouncement: () -> Unit = {},
     onResetTimetable: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -208,6 +224,7 @@ fun SettingsScreen(
 
     val alertsSummary = buildString {
         append(if (appData.notif) "Alerts on" else "Alerts off")
+        if (appData.voiceAnnounce) append("  •  Voice on")
         append("  •  ")
         append(if (appData.h24) "24-hour" else "12-hour")
         append("  •  Lock screen ")
@@ -343,12 +360,95 @@ fun SettingsScreen(
                 }
 
                 SettingSwitchRow(
-                    title = "Beep with alerts",
-                    subtitle = "Play default notification sound with vibration (off = vibrate only)",
+                    title = "Sound with bell alerts",
+                    subtitle = "Play chosen bell chime with vibration (off = vibrate only)",
                     checked = appData.snd,
                     testTag = "settings_beep_switch",
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(snd = enabled) } }
                 )
+
+                val selectedChime = BellChimeStyle.fromId(appData.chimeStyle)
+                Text(
+                    text = "Bell chime style",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BellChimeStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = selectedChime == style,
+                            onClick = {
+                                onUpdateSettings { it.copy(snd = true, chimeStyle = style.id) }
+                                if (style == BellChimeStyle.CUSTOM && appData.customChimeUri.isBlank()) {
+                                    onPickCustomBellChime()
+                                }
+                            },
+                            label = { Text(style.label) },
+                            modifier = Modifier.testTag("chime_chip_${style.id}")
+                        )
+                    }
+                }
+                Text(
+                    text = if (selectedChime == BellChimeStyle.CUSTOM && appData.customChimeTitle.isNotBlank()) {
+                        "Selected phone tone: ${appData.customChimeTitle}"
+                    } else {
+                        selectedChime.description
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (selectedChime == BellChimeStyle.CUSTOM) {
+                        OutlinedButton(
+                            onClick = onPickCustomBellChime,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_pick_chime_button")
+                        ) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Pick phone tone")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onPreviewBellChime,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_test_chime_button")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test chime")
+                    }
+                }
+
+                SettingSwitchRow(
+                    title = "Spoken bell announcements",
+                    subtitle = "Speak the period, subject, and class aloud offline using Android Text-to-Speech",
+                    checked = appData.voiceAnnounce,
+                    testTag = "settings_voice_announce_switch",
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(voiceAnnounce = enabled) } }
+                )
+
+                OutlinedButton(
+                    onClick = onPreviewSpokenAnnouncement,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_test_voice_button")
+                ) {
+                    Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Test voice announcement")
+                }
 
                 SettingSwitchRow(
                     title = "24-hour clock",
@@ -803,6 +903,33 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+
+            // 7. App Updates (GitHub Releases)
+            val updatesSummary = when (updateCheckResult) {
+                is UpdateCheckResult.UpdateAvailable -> "New release ${updateCheckResult.release.tagName} available"
+                is UpdateCheckResult.UpToDate -> "Up to date  •  v${BuildConfig.VERSION_NAME}"
+                else -> "v${BuildConfig.VERSION_NAME}  •  Check GitHub Releases"
+            }
+            SettingsAccordionSection(
+                title = "App Updates",
+                summary = updatesSummary,
+                icon = Icons.Default.SystemUpdate,
+                badgeText = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) "NEW" else null,
+                expanded = expandedGroup == SettingsGroup.APP_UPDATES,
+                testTag = "settings_group_app_updates",
+                onToggle = { toggleGroup(SettingsGroup.APP_UPDATES) }
+            ) {
+                AppUpdatesCard(
+                    savedGithubRepo = appData.githubRepo,
+                    isChecking = isCheckingUpdate,
+                    updateResult = updateCheckResult,
+                    onSaveRepo = { repoInput ->
+                        onUpdateSettings { it.copy(githubRepo = repoInput) }
+                    },
+                    onCheckForUpdate = onCheckForUpdate,
+                    onOpenUrl = onOpenExternalUrl
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))

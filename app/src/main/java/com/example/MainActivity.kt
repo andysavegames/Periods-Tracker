@@ -1,10 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -175,6 +177,8 @@ private fun PeriodTimerAppShell(
     val autoBackupConfig by viewModel.autoBackupConfig.collectAsStateWithLifecycle()
     val autoBackupFiles by viewModel.autoBackupFiles.collectAsStateWithLifecycle()
     val isRunningAutoBackup by viewModel.isRunningAutoBackup.collectAsStateWithLifecycle()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -265,6 +269,36 @@ private fun PeriodTimerAppShell(
     ) { uri ->
         if (uri != null) {
             viewModel.scanLabTeacherTimetablePhoto(uri)
+        }
+    }
+
+    // Zero-permission system Ringtone Picker for custom bell chimes
+    val bellChimePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            @Suppress("DEPRECATION")
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            if (pickedUri != null) {
+                val title = runCatching {
+                    RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context)
+                }.getOrNull().orEmpty().ifBlank { "Phone tone" }
+                viewModel.setCustomBellChime(pickedUri.toString(), title)
+            }
+        }
+    }
+
+    val openExternalUrlAction: (String) -> Unit = { url ->
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+        }.onFailure { err ->
+            viewModel.showMessage("Could not open browser: ${err.message}")
         }
     }
 
@@ -472,6 +506,7 @@ private fun PeriodTimerAppShell(
                             now = now,
                             onPrevDay = { viewModel.stepDay(-1) },
                             onNextDay = { viewModel.stepDay(1) },
+                            onSelectDate = viewModel::selectDayDate,
                             onJumpToToday = viewModel::jumpToToday,
                             onToggleNoSchool = { viewModel.setNoSchoolDay(selectedDayDate, it) },
                             onSelectBellSchedule = { viewModel.assignBellScheduleForDate(selectedDayDate, it) },
@@ -515,7 +550,12 @@ private fun PeriodTimerAppShell(
                             onAutoSaveAddDraft = viewModel::autoSaveAddNoteDraft,
                             onClearAddDraft = viewModel::clearAddNoteDraft,
                             onAutoSaveEditDraft = viewModel::autoSaveEditNoteDraft,
-                            onClearEditDraft = viewModel::clearEditNoteDraft
+                            onClearEditDraft = viewModel::clearEditNoteDraft,
+                            onSaveSyllabusTrack = viewModel::saveSyllabusTrack,
+                            onDeleteSyllabusTrack = viewModel::deleteSyllabusTrack,
+                            onAddSyllabusChapters = viewModel::addSyllabusChapters,
+                            onToggleSyllabusChapterSection = viewModel::toggleSyllabusChapterSection,
+                            onDeleteSyllabusChapter = viewModel::deleteSyllabusChapter
                         )
 
                         AppTab.SETTINGS -> SettingsScreen(
@@ -626,6 +666,26 @@ private fun PeriodTimerAppShell(
                             onClearLabTeacherTimetable = viewModel::clearLabTeacherTimetable,
                             requestedExpandedGroup = requestedSettingsGroup,
                             onConsumeRequestedGroup = { requestedSettingsGroup = null },
+                            isCheckingUpdate = isCheckingUpdate,
+                            updateCheckResult = updateCheckResult,
+                            onCheckForUpdate = viewModel::checkForGitHubUpdate,
+                            onOpenExternalUrl = openExternalUrlAction,
+                            onPickCustomBellChime = {
+                                val existingUri = appData.customChimeUri
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose bell chime")
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                                }
+                                bellChimePicker.launch(intent)
+                            },
+                            onPreviewBellChime = viewModel::previewBellChime,
+                            onPreviewSpokenAnnouncement = viewModel::previewSpokenAnnouncement,
                             onResetTimetable = viewModel::resetToOriginalTimetable,
                             onShowMessage = viewModel::showMessage
                         )
