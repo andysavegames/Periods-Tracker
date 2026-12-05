@@ -17,23 +17,36 @@ data class GitHubReleaseInfo(
     val sourceLabel: String = "version.json"
 )
 
-private data class VersionManifestDto(
+internal data class VersionManifestDto(
     val versionCode: Int? = null,
+    val version_code: Int? = null,
     val versionName: String? = null,
+    val version_name: String? = null,
     val tagName: String? = null,
+    val tag_name: String? = null,
     val apkUrl: String? = null,
+    val apk_url: String? = null,
+    val downloadUrl: String? = null,
+    val download_url: String? = null,
+    val apkDownloadUrl: String? = null,
     val releaseUrl: String? = null,
+    val release_url: String? = null,
+    val html_url: String? = null,
     val releaseNotes: String? = null,
+    val release_notes: String? = null,
     val publishedAt: String? = null,
-    val apkFileName: String? = null
+    val published_at: String? = null,
+    val apkFileName: String? = null,
+    val apk_file_name: String? = null
 )
 
-private data class GitHubReleaseAssetDto(
+internal data class GitHubReleaseAssetDto(
     val name: String? = null,
+    val content_type: String? = null,
     val browser_download_url: String? = null
 )
 
-private data class GitHubLatestReleaseDto(
+internal data class GitHubLatestReleaseDto(
     val tag_name: String? = null,
     val name: String? = null,
     val body: String? = null,
@@ -63,11 +76,12 @@ sealed interface UpdateCheckResult {
  * Primary source: `https://raw.githubusercontent.com/{owner}/{repo}/main/version.json`
  * (no GitHub API rate limits and exact integer `versionCode` comparison).
  *
- * Automatic fallback: `https://api.github.com/repos/{owner}/{repo}/releases/latest`
- * if `version.json` is not present yet or cannot be parsed.
+ * Automatic fallback & enrichment: `https://api.github.com/repos/{owner}/{repo}/releases/...`
+ * if `version.json` is not present yet, cannot be parsed, or omits a direct `.apk` link.
  */
 object GitHubUpdateChecker {
 
+    private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -91,6 +105,7 @@ object GitHubUpdateChecker {
             .substringBefore("/releases")
             .substringBefore("/actions")
             .substringBefore("/main/")
+            .substringBefore("/master/")
             .trim('/')
         return cleaned.takeIf { REPO_SLUG_REGEX.matches(it) }
     }
@@ -144,15 +159,16 @@ object GitHubUpdateChecker {
     }
 
     /**
-     * Parses the repository root `version.json` manifest into [GitHubReleaseInfo].
+     * Parses the repository root `version.json` manifest into [GitHubReleaseInfo],
+     * accepting both camelCase and snake_case field variants.
      */
     fun parseVersionManifestJson(rawJson: String, repoSlug: String): Result<GitHubReleaseInfo> {
         return runCatching {
             val dto = manifestAdapter.fromJson(rawJson)
                 ?: throw IllegalArgumentException("Could not parse version.json manifest.")
-            val versionCode = dto.versionCode?.takeIf { it > 0 }
-            val versionName = dto.versionName.orEmpty().trim()
-            val rawTag = dto.tagName.orEmpty().trim()
+            val versionCode = (dto.versionCode ?: dto.version_code)?.takeIf { it > 0 }
+            val versionName = firstNonBlank(dto.versionName, dto.version_name).orEmpty()
+            val rawTag = firstNonBlank(dto.tagName, dto.tag_name).orEmpty()
             val tag = when {
                 rawTag.isNotEmpty() -> rawTag
                 versionName.isNotEmpty() -> if (versionName.startsWith("v", ignoreCase = true)) versionName else "v$versionName"
@@ -160,21 +176,34 @@ object GitHubUpdateChecker {
                 else -> throw IllegalArgumentException("version.json is missing versionCode and versionName.")
             }
 
-            val apkUrl = dto.apkUrl.orEmpty().trim().takeIf { ApkUpdateDownloader.isValidDownloadUrl(it) }
-            val releaseUrl = dto.releaseUrl.orEmpty().trim()
-                .takeIf { ApkUpdateDownloader.isValidDownloadUrl(it) }
+            val rawApkUrl = firstNonBlank(
+                dto.apkUrl,
+                dto.apk_url,
+                dto.downloadUrl,
+                dto.download_url,
+                dto.apkDownloadUrl
+            )
+            val apkUrl = rawApkUrl?.takeIf { ApkUpdateDownloader.isValidDownloadUrl(it) }
+
+            val rawReleaseUrl = firstNonBlank(dto.releaseUrl, dto.release_url, dto.html_url)
+            val releaseUrl = rawReleaseUrl
+                ?.takeIf { ApkUpdateDownloader.isValidDownloadUrl(it) }
                 ?: "https://github.com/$repoSlug/releases/tag/$tag"
 
-            val derivedFileName = dto.apkFileName.orEmpty().trim().ifBlank {
+            val rawNotes = firstNonBlank(dto.releaseNotes, dto.release_notes).orEmpty()
+            val rawPublished = firstNonBlank(dto.publishedAt, dto.published_at).orEmpty().substringBefore("T")
+            val explicitFileName = firstNonBlank(dto.apkFileName, dto.apk_file_name)
+
+            val derivedFileName = explicitFileName ?: (
                 apkUrl?.substringAfterLast('/')?.substringBefore('?')?.takeIf { it.endsWith(".apk", ignoreCase = true) }
                     ?: "PeriodTimer-$tag.apk"
-            }
+                )
 
             GitHubReleaseInfo(
                 tagName = tag,
                 title = "Period Timer $tag",
-                releaseNotes = dto.releaseNotes.orEmpty().trim(),
-                publishedAt = dto.publishedAt.orEmpty().trim().substringBefore("T"),
+                releaseNotes = rawNotes,
+                publishedAt = rawPublished,
                 htmlUrl = releaseUrl,
                 apkDownloadUrl = apkUrl,
                 apkFileName = derivedFileName,
@@ -185,7 +214,7 @@ object GitHubUpdateChecker {
     }
 
     /**
-     * Parses a GitHub `/releases/latest` JSON response into [GitHubReleaseInfo].
+     * Parses a GitHub `/releases/latest` or `/releases/tags/{tag}` JSON response into [GitHubReleaseInfo].
      */
     fun parseLatestReleaseJson(rawJson: String): Result<GitHubReleaseInfo> {
         return runCatching {
@@ -203,7 +232,11 @@ object GitHubUpdateChecker {
             val apkAsset = dto.assets.orEmpty().firstOrNull { asset ->
                 val name = asset.name.orEmpty().trim()
                 val dlUrl = asset.browser_download_url.orEmpty().trim()
-                name.endsWith(".apk", ignoreCase = true) && ApkUpdateDownloader.isValidDownloadUrl(dlUrl)
+                val mime = asset.content_type.orEmpty().trim()
+                val looksLikeApk = name.endsWith(".apk", ignoreCase = true) ||
+                    dlUrl.substringBefore('?').endsWith(".apk", ignoreCase = true) ||
+                    mime.equals(APK_MIME_TYPE, ignoreCase = true)
+                looksLikeApk && ApkUpdateDownloader.isValidDownloadUrl(dlUrl)
             }
 
             GitHubReleaseInfo(
@@ -222,8 +255,8 @@ object GitHubUpdateChecker {
 
     /**
      * Checks for updates synchronously (call on Dispatchers.IO).
-     * Tries `raw.githubusercontent.com/{slug}/main/version.json` first and falls back to
-     * GitHub Releases API if `version.json` is missing or unreadable.
+     * Tries `raw.githubusercontent.com/{slug}/main|master/version.json` first and falls back to
+     * GitHub Releases API if `version.json` is missing, unreadable, or lacks a direct APK asset URL.
      */
     fun checkLatestRelease(
         rawRepoInput: String,
@@ -231,19 +264,34 @@ object GitHubUpdateChecker {
         currentVersionCode: Int
     ): UpdateCheckResult {
         val slug = normalizeRepoSlug(rawRepoInput)
-            ?: return UpdateCheckResult.Error("Enter your GitHub repository as username/repo-name (or paste its GitHub URL).")
+            ?: return UpdateCheckResult.Error("Invalid GitHub repository configuration.")
 
         val installedLabel = "v${currentVersionName.removePrefix("v")}"
 
         // 1. Primary: raw.githubusercontent.com version.json (no API rate limit, exact versionCode)
         val rawManifestOutcome = fetchRawVersionManifest(slug)
         if (rawManifestOutcome != null) {
+            // If version.json omitted apkUrl, try resolving the matching GitHub Release APK asset
+            val enrichedRelease = if (rawManifestOutcome.apkDownloadUrl.isNullOrBlank()) {
+                val releaseAsset = fetchReleaseByTagOrLatest(slug, rawManifestOutcome.tagName)
+                if (!releaseAsset?.apkDownloadUrl.isNullOrBlank()) {
+                    rawManifestOutcome.copy(
+                        apkDownloadUrl = releaseAsset?.apkDownloadUrl,
+                        apkFileName = releaseAsset?.apkFileName ?: rawManifestOutcome.apkFileName
+                    )
+                } else {
+                    rawManifestOutcome
+                }
+            } else {
+                rawManifestOutcome
+            }
+
             return buildUpdateResult(
                 slug = slug,
                 installedLabel = installedLabel,
                 currentVersionName = currentVersionName,
                 currentVersionCode = currentVersionCode,
-                release = rawManifestOutcome
+                release = enrichedRelease
             )
         }
 
@@ -254,6 +302,14 @@ object GitHubUpdateChecker {
             currentVersionName = currentVersionName,
             currentVersionCode = currentVersionCode
         )
+    }
+
+    private fun firstNonBlank(vararg values: String?): String? {
+        for (value in values) {
+            val trimmed = value?.trim()
+            if (!trimmed.isNullOrEmpty()) return trimmed
+        }
+        return null
     }
 
     private fun buildUpdateResult(
@@ -284,29 +340,62 @@ object GitHubUpdateChecker {
     }
 
     private fun fetchRawVersionManifest(slug: String): GitHubReleaseInfo? {
-        val endpoint = "${buildRawVersionJsonUrl(slug)}?t=${System.currentTimeMillis()}"
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                useCaches = false
-                setRequestProperty("Cache-Control", "no-cache")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "PeriodTimer-Android")
+        for (branch in listOf("main", "master")) {
+            val endpoint = "${buildRawVersionJsonUrl(slug, branch)}?t=${System.currentTimeMillis()}"
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "PeriodTimer-Android")
+                }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val parsed = parseVersionManifestJson(body, slug).getOrNull()
+                    if (parsed != null) return parsed
+                }
+            } catch (_: Exception) {
+                // Try next branch or fall back cleanly to Releases API
+            } finally {
+                conn?.disconnect()
             }
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                parseVersionManifestJson(body, slug).getOrNull()
-            } else {
-                null
-            }
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
         }
+        return null
+    }
+
+    private fun fetchReleaseByTagOrLatest(slug: String, tagName: String): GitHubReleaseInfo? {
+        val urls = listOf(
+            "https://api.github.com/repos/$slug/releases/tags/$tagName",
+            "https://api.github.com/repos/$slug/releases/latest"
+        )
+        for (endpoint in urls) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "PeriodTimer-Android")
+                }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val parsed = parseLatestReleaseJson(body).getOrNull()
+                    if (parsed != null && !parsed.apkDownloadUrl.isNullOrBlank()) {
+                        return parsed
+                    }
+                }
+            } catch (_: Exception) {
+                // Continue to next endpoint
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return null
     }
 
     private fun checkViaReleasesApi(
@@ -339,7 +428,7 @@ object GitHubUpdateChecker {
                         release = parsed
                     )
                 }
-                404 -> UpdateCheckResult.Error("No published release or version.json found for \"$slug\". Make sure the repo is public and has at least one release.")
+                404 -> UpdateCheckResult.Error("No published release or version.json found for \"$slug\".")
                 403 -> UpdateCheckResult.Error("GitHub API rate limit reached. Try again in a few minutes.")
                 else -> UpdateCheckResult.Error("GitHub returned HTTP $code while checking for updates.")
             }

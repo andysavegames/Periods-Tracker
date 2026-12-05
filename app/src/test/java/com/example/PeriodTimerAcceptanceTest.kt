@@ -1247,6 +1247,49 @@ class PeriodTimerAcceptanceTest {
         assertEquals(25, dlProgress.percent)
         assertEquals(0.25f, dlProgress.progressFraction!!, 0.001f)
 
+        // Snake_case version.json aliases, master branch normalization & MIME-based release APK matching
+        assertEquals(
+            "andysavegames/Periods-Tracker",
+            GitHubUpdateChecker.normalizeRepoSlug("https://raw.githubusercontent.com/andysavegames/Periods-Tracker/master/version.json")
+        )
+        val snakeManifestJson = """
+            {
+              "version_code": 18,
+              "version_name": "1.0.18",
+              "download_url": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.18/PeriodTimer-v1.0.18.apk",
+              "release_notes": "Snake case manifest support"
+            }
+        """.trimIndent()
+        val parsedSnake = GitHubUpdateChecker.parseVersionManifestJson(
+            snakeManifestJson,
+            "andysavegames/Periods-Tracker"
+        ).getOrThrow()
+        assertEquals(18, parsedSnake.remoteVersionCode)
+        assertEquals("v1.0.18", parsedSnake.tagName)
+        assertEquals(
+            "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.18/PeriodTimer-v1.0.18.apk",
+            parsedSnake.apkDownloadUrl
+        )
+
+        val mimeReleaseJson = """
+            {
+              "tag_name": "v1.0.19",
+              "html_url": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.19",
+              "assets": [
+                {
+                  "name": "period-timer-build",
+                  "content_type": "application/vnd.android.package-archive",
+                  "browser_download_url": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.19/period-timer-build"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedMimeRelease = GitHubUpdateChecker.parseLatestReleaseJson(mimeReleaseJson).getOrThrow()
+        assertEquals(
+            "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.19/period-timer-build",
+            parsedMimeRelease.apkDownloadUrl
+        )
+
         // 2. Spoken Bell Announcements & Chime Styles
         assertEquals(BellChimeStyle.SCHOOL_BELL, BellChimeStyle.fromId("school_bell"))
         assertEquals(BellChimeStyle.DEFAULT, BellChimeStyle.fromId("unknown_style"))

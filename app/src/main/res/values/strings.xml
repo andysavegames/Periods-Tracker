@@ -21,6 +21,8 @@
     <string name="channel_alerts_vibrate_desc">Vibration-only alerts at slot starts and before periods end.</string>
     <string name="channel_ongoing_name">Live period status</string>
     <string name="channel_ongoing_desc">Ongoing lock-screen countdown showing the active period and quick actions.</string>
+    <string name="channel_update_download_name">App update downloads</string>
+    <string name="channel_update_download_desc">Silent progress notification shown when an app update download is minimized.</string>
 
     <!-- Content descriptions -->
     <string name="cd_prev_day">Previous day</string>

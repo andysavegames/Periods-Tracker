@@ -9,6 +9,7 @@ import com.example.alerts.AlertScheduler
 import com.example.alerts.BellAudioAnnouncer
 import com.example.alerts.BellChimeStyle
 import com.example.alerts.DeepLinkActions
+import com.example.alerts.NotificationHelper
 import com.example.data.AutoBackupConfig
 import com.example.data.AutoBackupFrequency
 import com.example.data.AutoBackupManager
@@ -176,6 +177,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
 
     private var activeApkDownloadJob: Job? = null
+    private var lastDownloadNotifUpdateMs: Long = 0L
 
     private var lastSyncedPhaseKey: String? = null
 
@@ -214,7 +216,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             if (snapshot.autoCheckUpdates) {
-                val repoSlug = snapshot.githubRepo.trim().ifBlank { DefaultSeedData.DEFAULT_GITHUB_REPO }
+                val repoSlug = DefaultSeedData.DEFAULT_GITHUB_REPO
                 val autoResult = runCatching {
                     withContext(Dispatchers.IO) {
                         GitHubUpdateChecker.checkLatestRelease(
@@ -307,6 +309,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
             DeepLinkActions.ACTION_OPEN_NOW -> {
                 _selectedTab.value = AppTab.NOW
+            }
+            DeepLinkActions.ACTION_EXPAND_UPDATE_DOWNLOAD -> {
+                expandApkDownload()
+            }
+            DeepLinkActions.ACTION_CANCEL_UPDATE_DOWNLOAD -> {
+                cancelApkDownload()
             }
         }
     }
@@ -879,19 +887,15 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         BellAudioAnnouncer.speakAnnouncement(ctx, script)
     }
 
-    fun checkForGitHubUpdate(rawRepoInput: String) {
+    fun checkForGitHubUpdate(rawRepoInput: String = DefaultSeedData.DEFAULT_GITHUB_REPO) {
         if (_isCheckingUpdate.value) return
         viewModelScope.launch {
             _isCheckingUpdate.value = true
             try {
-                val trimmed = rawRepoInput.trim().ifBlank { DefaultSeedData.DEFAULT_GITHUB_REPO }
-                val normalized = GitHubUpdateChecker.normalizeRepoSlug(trimmed)
-                if (normalized != null) {
-                    repo.updateData { it.copy(githubRepo = normalized) }
-                }
+                val repoSlug = DefaultSeedData.DEFAULT_GITHUB_REPO
                 val result = withContext(Dispatchers.IO) {
                     GitHubUpdateChecker.checkLatestRelease(
-                        rawRepoInput = trimmed,
+                        rawRepoInput = repoSlug,
                         currentVersionName = BuildConfig.VERSION_NAME,
                         currentVersionCode = BuildConfig.VERSION_CODE
                     )
@@ -968,6 +972,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         fallbackUrl: String
     ) {
         activeApkDownloadJob?.cancel()
+        lastDownloadNotifUpdateMs = 0L
+        val ctx = getApplication<Application>().applicationContext
+        NotificationHelper.cancelUpdateDownloadNotification(ctx)
         _updateDownloadState.value = UpdateDownloadState.Downloading(
             tagName = tagName,
             fileName = fileName,
@@ -976,7 +983,6 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             isMinimized = false
         )
 
-        val ctx = getApplication<Application>().applicationContext
         activeApkDownloadJob = viewModelScope.launch {
             try {
                 val result = ApkUpdateDownloader.downloadApk(
@@ -995,6 +1001,19 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                             totalBytes = total,
                             isMinimized = currentMinimized
                         )
+                        if (currentMinimized) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastDownloadNotifUpdateMs >= 450L) {
+                                lastDownloadNotifUpdateMs = nowMs
+                                NotificationHelper.showUpdateDownloadProgress(
+                                    context = ctx,
+                                    tagName = tagName,
+                                    fileName = fileName,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total
+                                )
+                            }
+                        }
                     }
                 )
                 val wasMinimized = when (val cur = _updateDownloadState.value) {
@@ -1013,9 +1032,18 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         isMinimized = wasMinimized
                     )
                     if (wasMinimized) {
+                        NotificationHelper.showUpdateDownloadCompleted(
+                            context = ctx,
+                            tagName = tagName,
+                            fileName = fileName,
+                            savedToPublicDownloads = outcome.savedToPublicDownloads
+                        )
                         showMessage("Update $tagName downloaded — tap Open to install.")
+                    } else {
+                        NotificationHelper.cancelUpdateDownloadNotification(ctx)
                     }
                 }.onFailure { err ->
+                    NotificationHelper.cancelUpdateDownloadNotification(ctx)
                     _updateDownloadState.value = UpdateDownloadState.Failed(
                         tagName = tagName,
                         fileName = fileName,
@@ -1026,7 +1054,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
             } catch (_: CancellationException) {
-                // Cancelled intentionally by user
+                NotificationHelper.cancelUpdateDownloadNotification(ctx)
             }
         }
     }
@@ -1034,6 +1062,8 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun cancelApkDownload() {
         activeApkDownloadJob?.cancel()
         activeApkDownloadJob = null
+        val ctx = getApplication<Application>().applicationContext
+        NotificationHelper.cancelUpdateDownloadNotification(ctx)
         val wasDownloading = _updateDownloadState.value is UpdateDownloadState.Downloading
         _updateDownloadState.value = UpdateDownloadState.Idle
         if (wasDownloading) {
@@ -1042,15 +1072,40 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun minimizeApkDownload() {
-        _updateDownloadState.value = when (val cur = _updateDownloadState.value) {
+        val ctx = getApplication<Application>().applicationContext
+        val next = when (val cur = _updateDownloadState.value) {
             is UpdateDownloadState.Downloading -> cur.copy(isMinimized = true)
             is UpdateDownloadState.Completed -> cur.copy(isMinimized = true)
             is UpdateDownloadState.Failed -> cur.copy(isMinimized = true)
             UpdateDownloadState.Idle -> cur
         }
+        _updateDownloadState.value = next
+        when (next) {
+            is UpdateDownloadState.Downloading -> {
+                lastDownloadNotifUpdateMs = System.currentTimeMillis()
+                NotificationHelper.showUpdateDownloadProgress(
+                    context = ctx,
+                    tagName = next.tagName,
+                    fileName = next.fileName,
+                    downloadedBytes = next.downloadedBytes,
+                    totalBytes = next.totalBytes
+                )
+            }
+            is UpdateDownloadState.Completed -> {
+                NotificationHelper.showUpdateDownloadCompleted(
+                    context = ctx,
+                    tagName = next.tagName,
+                    fileName = next.fileName,
+                    savedToPublicDownloads = next.savedToPublicDownloads
+                )
+            }
+            else -> NotificationHelper.cancelUpdateDownloadNotification(ctx)
+        }
     }
 
     fun expandApkDownload() {
+        val ctx = getApplication<Application>().applicationContext
+        NotificationHelper.cancelUpdateDownloadNotification(ctx)
         _updateDownloadState.value = when (val cur = _updateDownloadState.value) {
             is UpdateDownloadState.Downloading -> cur.copy(isMinimized = false)
             is UpdateDownloadState.Completed -> cur.copy(isMinimized = false)
@@ -1061,6 +1116,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissUpdateDownload() {
         if (_updateDownloadState.value !is UpdateDownloadState.Downloading) {
+            NotificationHelper.cancelUpdateDownloadNotification(
+                getApplication<Application>().applicationContext
+            )
             _updateDownloadState.value = UpdateDownloadState.Idle
         }
     }
@@ -1068,6 +1126,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun openDownloadedApk() {
         val completed = _updateDownloadState.value as? UpdateDownloadState.Completed ?: return
         val ctx = getApplication<Application>().applicationContext
+        NotificationHelper.cancelUpdateDownloadNotification(ctx)
         ApkUpdateDownloader.openDownloadedApkLocation(
             context = ctx,
             savedToPublicDownloads = completed.savedToPublicDownloads,

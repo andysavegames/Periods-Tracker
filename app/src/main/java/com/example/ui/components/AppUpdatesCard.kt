@@ -348,6 +348,15 @@ fun UpdateAvailableDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Text(
+                    text = if (!rel.apkDownloadUrl.isNullOrBlank()) {
+                        "Downloads in-app with live progress (${rel.apkFileName ?: "APK"})"
+                    } else {
+                        "No direct APK link found — Download will open the release page"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
                 if (rel.releaseNotes.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),

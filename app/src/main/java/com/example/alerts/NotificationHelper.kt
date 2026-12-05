@@ -1,6 +1,7 @@
 package com.example.alerts
 
 import android.Manifest
+import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,6 +18,7 @@ import androidx.core.content.ContextCompat
 import com.example.DeskModeActivity
 import com.example.MainActivity
 import com.example.R
+import com.example.domain.ApkUpdateDownloader
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
@@ -27,8 +29,10 @@ object NotificationHelper {
     const val CHANNEL_ALERTS_SOUND = "period_alerts_sound"
     const val CHANNEL_ALERTS_VIBRATE = "period_alerts_vibrate"
     const val CHANNEL_ONGOING_STATUS = "period_live_status"
+    const val CHANNEL_UPDATE_DOWNLOAD = "period_update_download"
 
     const val ONGOING_NOTIFICATION_ID = 4001
+    const val UPDATE_DOWNLOAD_NOTIFICATION_ID = 4002
 
     private val VIBRATION_PATTERN = longArrayOf(0L, 280L, 140L, 280L)
 
@@ -77,9 +81,22 @@ object NotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
+        val updateDownloadChannel = NotificationChannel(
+            CHANNEL_UPDATE_DOWNLOAD,
+            context.getString(R.string.channel_update_download_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = context.getString(R.string.channel_update_download_desc)
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         manager.createNotificationChannel(soundChannel)
         manager.createNotificationChannel(vibrateChannel)
         manager.createNotificationChannel(ongoingChannel)
+        manager.createNotificationChannel(updateDownloadChannel)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -341,5 +358,128 @@ object NotificationHelper {
         }
 
         manager.notify(ONGOING_NOTIFICATION_ID, builder.build())
+    }
+
+    /**
+     * Posts or updates a silent Android notification-bar progress bar while an in-app APK
+     * download is minimized. Tapping expands the in-app dialog; Cancel stops the download.
+     */
+    fun showUpdateDownloadProgress(
+        context: Context,
+        tagName: String,
+        fileName: String,
+        downloadedBytes: Long,
+        totalBytes: Long
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val expandIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(DeepLinkActions.EXTRA_NAV_ACTION, DeepLinkActions.ACTION_EXPAND_UPDATE_DOWNLOAD)
+        }
+        val expandPending = PendingIntent.getActivity(
+            context,
+            5101,
+            expandIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val cancelIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(DeepLinkActions.EXTRA_NAV_ACTION, DeepLinkActions.ACTION_CANCEL_UPDATE_DOWNLOAD)
+        }
+        val cancelPending = PendingIntent.getActivity(
+            context,
+            5102,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val indeterminate = totalBytes <= 0L
+        val percent = if (!indeterminate) {
+            ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+        val subtitle = if (!indeterminate) {
+            "${ApkUpdateDownloader.formatByteSize(downloadedBytes)} / ${ApkUpdateDownloader.formatByteSize(totalBytes)}  •  $percent%"
+        } else {
+            "${ApkUpdateDownloader.formatByteSize(downloadedBytes)} downloaded  •  $fileName"
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_DOWNLOAD)
+            .setSmallIcon(R.drawable.ic_bell_notification)
+            .setContentTitle("Downloading Period Timer $tagName")
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setProgress(100, percent, indeterminate)
+            .setContentIntent(expandPending)
+            .addAction(0, "Expand", expandPending)
+            .addAction(0, "Cancel", cancelPending)
+            .build()
+
+        NotificationManagerCompat.from(context).notify(UPDATE_DOWNLOAD_NOTIFICATION_ID, notification)
+    }
+
+    /**
+     * Replaces the minimized progress notification with a completed "Update ready" notification.
+     */
+    fun showUpdateDownloadCompleted(
+        context: Context,
+        tagName: String,
+        fileName: String,
+        savedToPublicDownloads: Boolean
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val expandIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(DeepLinkActions.EXTRA_NAV_ACTION, DeepLinkActions.ACTION_EXPAND_UPDATE_DOWNLOAD)
+        }
+        val expandPending = PendingIntent.getActivity(
+            context,
+            5103,
+            expandIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val openPending = if (savedToPublicDownloads) {
+            val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            PendingIntent.getActivity(
+                context,
+                5104,
+                downloadsIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            expandPending
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_DOWNLOAD)
+            .setSmallIcon(R.drawable.ic_bell_notification)
+            .setContentTitle("Period Timer $tagName ready to install")
+            .setContentText("Saved $fileName to Downloads — tap Open to install.")
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentIntent(expandPending)
+            .addAction(0, "Open", openPending)
+            .build()
+
+        NotificationManagerCompat.from(context).notify(UPDATE_DOWNLOAD_NOTIFICATION_ID, notification)
+    }
+
+    fun cancelUpdateDownloadNotification(context: Context) {
+        NotificationManagerCompat.from(context).cancel(UPDATE_DOWNLOAD_NOTIFICATION_ID)
     }
 }
