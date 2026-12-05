@@ -80,7 +80,8 @@ fun BellScheduleEditorCard(
     onSetActiveSchedule: (scheduleName: String?) -> Unit,
     onScanNoticePhoto: () -> Unit,
     onPasteTimingText: (String) -> Unit,
-    onValidationError: (String) -> Unit
+    onValidationError: (String) -> Unit,
+    embedded: Boolean = false
 ) {
     val context = LocalContext.current
     val activeGlobalName = ScheduleEngine.effectiveActiveProfileName(appData)
@@ -116,37 +117,41 @@ fun BellScheduleEditorCard(
     val activeBadgeLabel = activeGlobalName ?: baseStartLabel
 
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(if (embedded) 0.dp else 14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (embedded) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (embedded) 0.dp else 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(if (embedded) 0.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Bell time editor",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = BusYellow
+            if (!embedded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Active: $activeBadgeLabel",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "Bell time editor",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = BusYellowDarkInk,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BusYellow
+                    ) {
+                        Text(
+                            text = "Active: $activeBadgeLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = BusYellowDarkInk,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 

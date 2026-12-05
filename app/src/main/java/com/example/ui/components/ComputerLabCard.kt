@@ -284,6 +284,7 @@ fun ComputerLabSettingsCard(
     onEditSavedGrid: () -> Unit,
     onViewWeeklyMatches: () -> Unit,
     onClearTeacherTimetable: () -> Unit,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val activeRule = LabFreeRule.fromId(appData.labFreeRule)
@@ -299,9 +300,11 @@ fun ComputerLabSettingsCard(
     }
 
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(if (embedded) 0.dp else 14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (embedded) Color.Transparent else MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (embedded) 0.dp else 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_computer_lab_card")
@@ -309,7 +312,7 @@ fun ComputerLabSettingsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(if (embedded) 0.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header + On/Off Switch

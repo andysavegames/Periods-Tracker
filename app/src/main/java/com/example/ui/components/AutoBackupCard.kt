@@ -71,15 +71,18 @@ fun AutoBackupCard(
     onRestoreBackup: (AutoBackupRecord) -> Unit,
     onShareBackup: (AutoBackupRecord) -> Unit,
     onDeleteBackup: (AutoBackupRecord) -> Unit,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val nowMillis = System.currentTimeMillis()
     val nextBackupMillis = AutoBackupStore.nextBackupEpochMillis(config, nowMillis)
 
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(if (embedded) 0.dp else 14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (embedded) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (embedded) 0.dp else 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_auto_backup_card")
@@ -87,7 +90,7 @@ fun AutoBackupCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(if (embedded) 0.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header + Master Toggle

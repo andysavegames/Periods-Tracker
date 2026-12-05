@@ -3,6 +3,14 @@ package com.example.ui.screens
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -31,9 +42,11 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.LockClock
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,16 +65,21 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AutoBackupConfig
@@ -71,6 +89,7 @@ import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.ComputerLabComparator
 import com.example.domain.LabFreeRule
+import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
 import com.example.model.AppData
 import com.example.model.BellSlot
@@ -89,6 +108,15 @@ import com.example.ui.theme.NavyHero
 import com.example.widget.PeriodWidgetMediumProvider
 import com.example.widget.PeriodWidgetSmallProvider
 import java.time.LocalDate
+
+enum class SettingsGroup {
+    PROFILE_APPEARANCE,
+    ALERTS_LOCKSCREEN,
+    BELL_TIMINGS,
+    TIMETABLE_HOLIDAYS,
+    COMPUTER_LAB,
+    BACKUP_RESET
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -136,12 +164,15 @@ fun SettingsScreen(
     onParseLabTeacherText: (String) -> Unit = {},
     onEditLabTeacherGrid: () -> Unit = {},
     onClearLabTeacherTimetable: () -> Unit = {},
+    requestedExpandedGroup: SettingsGroup? = null,
+    onConsumeRequestedGroup: () -> Unit = {},
     onResetTimetable: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    var expandedGroup by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
     var teacherDraft by remember(appData.teacher) { mutableStateOf(appData.teacher) }
     var showAddHolidayDialog by remember { mutableStateOf(false) }
     var showCreateBackupDialog by remember { mutableStateOf(false) }
@@ -151,6 +182,72 @@ fun SettingsScreen(
     var showWeeklyLabMatchesDialog by remember { mutableStateOf(false) }
     var showLockScreenGuide by remember { mutableStateOf(false) }
     var resetArmed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(requestedExpandedGroup) {
+        if (requestedExpandedGroup != null) {
+            expandedGroup = requestedExpandedGroup
+            onConsumeRequestedGroup()
+        }
+    }
+
+    val toggleGroup: (SettingsGroup) -> Unit = { group ->
+        val next = if (expandedGroup == group) null else group
+        expandedGroup = next
+        if (next != SettingsGroup.BACKUP_RESET) {
+            resetArmed = false
+        }
+    }
+
+    // Concise live summaries shown on collapsed dropdown headers
+    val themeLabel = when (appData.theme) {
+        "light" -> "Light"
+        "dark" -> "Dark"
+        else -> "Match phone"
+    }
+    val profileSummary = "${appData.teacher.ifBlank { "Period Timer" }}  •  Theme: $themeLabel"
+
+    val alertsSummary = buildString {
+        append(if (appData.notif) "Alerts on" else "Alerts off")
+        append("  •  ")
+        append(if (appData.h24) "24-hour" else "12-hour")
+        append("  •  Lock screen ")
+        append(if (appData.ongoing) "on" else "off")
+    }
+
+    val activeGlobalBell = ScheduleEngine.effectiveActiveProfileName(appData)
+    val activeBellLabel = activeGlobalBell ?: ScheduleEngine.defaultScheduleDisplayName(appData)
+    val activeBellSlots = remember(appData, activeGlobalBell) {
+        if (activeGlobalBell == null) appData.bells else appData.prof[activeGlobalBell].orEmpty().ifEmpty { appData.bells }
+    }
+    val activeBellSpan = remember(activeBellSlots, appData.h24) {
+        ScheduleEngine.scheduleTimeSpanLabel(activeBellSlots, appData.h24)
+    }
+    val bellSummary = if (activeBellSpan.isNotEmpty()) "$activeBellLabel  •  $activeBellSpan" else activeBellLabel
+
+    val timetableSummary = if (appData.hr.isEmpty()) {
+        "Scan photo, paste, or import  •  No holidays"
+    } else {
+        val plural = if (appData.hr.size == 1) "holiday" else "holidays"
+        "Scan photo, paste, or import  •  ${appData.hr.size} $plural"
+    }
+
+    val hasLabTimetable = remember(appData.labTeacherTt) {
+        ComputerLabComparator.hasUploadedTimetable(appData.labTeacherTt)
+    }
+    val labSummary = when {
+        !appData.labFreeEnabled -> "Off  •  Compare another teacher's timetable"
+        hasLabTimetable -> {
+            val teacherLabel = appData.labTeacherName.ifBlank { "Other teacher" }
+            "On  •  Comparing with $teacherLabel"
+        }
+        else -> "On  •  Upload another teacher's photo"
+    }
+
+    val backupSummary = if (autoBackupConfig.enabled) {
+        "ZIP backup & restore  •  Auto: ${autoBackupConfig.frequency.label}"
+    } else {
+        "ZIP backup, restore, auto-backup & reset"
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -162,10 +259,24 @@ fun SettingsScreen(
                 .widthIn(max = 600.dp)
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. Profile & Theme
-            SettingsSectionCard(title = "Teacher & Appearance") {
+            Text(
+                text = "Tap a category to view its options",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+
+            // 1. Teacher & Appearance
+            SettingsAccordionSection(
+                title = "Teacher & Appearance",
+                summary = profileSummary,
+                icon = Icons.Default.Person,
+                expanded = expandedGroup == SettingsGroup.PROFILE_APPEARANCE,
+                testTag = "settings_group_profile_appearance",
+                onToggle = { toggleGroup(SettingsGroup.PROFILE_APPEARANCE) }
+            ) {
                 OutlinedTextField(
                     value = teacherDraft,
                     onValueChange = {
@@ -198,8 +309,15 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Alerts & Clock
-            SettingsSectionCard(title = "Alerts & Clock") {
+            // 2. Alerts, Clock & Lock Screen
+            SettingsAccordionSection(
+                title = "Alerts, Clock & Lock Screen",
+                summary = alertsSummary,
+                icon = Icons.Default.NotificationsActive,
+                expanded = expandedGroup == SettingsGroup.ALERTS_LOCKSCREEN,
+                testTag = "settings_group_alerts_lockscreen",
+                onToggle = { toggleGroup(SettingsGroup.ALERTS_LOCKSCREEN) }
+            ) {
                 SettingSwitchRow(
                     title = "Period alerts",
                     subtitle = "Alert at slot starts & before periods end even when closed",
@@ -239,10 +357,11 @@ fun SettingsScreen(
                     testTag = "settings_24h_switch",
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(h24 = enabled) } }
                 )
-            }
 
-            // 3. Lock Screen & Widgets
-            SettingsSectionCard(title = "Lock Screen & Widgets") {
+                HorizontalDivider()
+
+                SettingsSubsectionHeader("Lock Screen & Widgets")
+
                 SettingSwitchRow(
                     title = "Live lock-screen notification",
                     subtitle = "Shows current period, ticking countdown, Desk View, Note/Topic & Mute Today directly on your lock screen",
@@ -258,8 +377,6 @@ fun SettingsScreen(
                     testTag = "settings_desk_lock_switch",
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(deskLock = enabled) } }
                 )
-
-                HorizontalDivider()
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -346,78 +463,39 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Bell time editor
-            BellScheduleEditorCard(
-                appData = appData,
-                isScanningImage = isScanningBellImage,
-                onSaveSchedule = onSaveBellSchedule,
-                onCreateScheduleCopy = onCreateBellScheduleCopy,
-                onDeleteSchedule = onDeleteBellSchedule,
-                onSetActiveSchedule = onSetActiveBellSchedule,
-                onScanNoticePhoto = onScanBellNoticePhoto,
-                onPasteTimingText = onParseBellNoticeText,
-                onValidationError = onShowMessage
-            )
-
-            // 5. Holiday ranges
-            SettingsSectionCard(title = "Holidays") {
-                if (appData.hr.isEmpty()) {
-                    Text(
-                        text = "No holiday ranges added. Dates inside a range automatically become no-school days and skip alerts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    appData.hr.forEachIndexed { idx, range ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = range.n,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${range.a} to ${range.b}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = { onRemoveHolidayRange(idx) },
-                                modifier = Modifier.testTag("remove_holiday_$idx")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = stringResource(R.string.cd_delete_item),
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                        if (idx < appData.hr.lastIndex) HorizontalDivider()
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { showAddHolidayDialog = true },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("add_holiday_range_button")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Add holiday range")
-                }
+            // 3. Bell Timings
+            SettingsAccordionSection(
+                title = "Bell Timings",
+                summary = bellSummary,
+                icon = Icons.Default.Schedule,
+                expanded = expandedGroup == SettingsGroup.BELL_TIMINGS,
+                testTag = "settings_group_bell_timings",
+                onToggle = { toggleGroup(SettingsGroup.BELL_TIMINGS) }
+            ) {
+                BellScheduleEditorCard(
+                    appData = appData,
+                    isScanningImage = isScanningBellImage,
+                    onSaveSchedule = onSaveBellSchedule,
+                    onCreateScheduleCopy = onCreateBellScheduleCopy,
+                    onDeleteSchedule = onDeleteBellSchedule,
+                    onSetActiveSchedule = onSetActiveBellSchedule,
+                    onScanNoticePhoto = onScanBellNoticePhoto,
+                    onPasteTimingText = onParseBellNoticeText,
+                    onValidationError = onShowMessage,
+                    embedded = true
+                )
             }
 
-            // 6. Update weekly timetable (Photo OCR, Paste text, or Excel / CSV)
-            SettingsSectionCard(title = "Update weekly timetable") {
+            // 4. Timetable & Holidays
+            SettingsAccordionSection(
+                title = "Timetable & Holidays",
+                summary = timetableSummary,
+                icon = Icons.Default.CalendarMonth,
+                expanded = expandedGroup == SettingsGroup.TIMETABLE_HOLIDAYS,
+                testTag = "settings_group_timetable_holidays",
+                onToggle = { toggleGroup(SettingsGroup.TIMETABLE_HOLIDAYS) }
+            ) {
+                SettingsSubsectionHeader("Update weekly timetable")
                 Text(
                     text = "Scan a printed Mon–Sat timetable photo offline (upright or rotated), paste timetable text, or import a .xlsx / .csv file. Always lets you review & edit cells while keeping your class notes, bells, and holidays safe.",
                     style = MaterialTheme.typography.bodySmall,
@@ -515,23 +593,100 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                HorizontalDivider()
+
+                SettingsSubsectionHeader("Holidays")
+                if (appData.hr.isEmpty()) {
+                    Text(
+                        text = "No holiday ranges added. Dates inside a range automatically become no-school days and skip alerts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    appData.hr.forEachIndexed { idx, range ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = range.n,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${range.a} to ${range.b}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveHolidayRange(idx) },
+                                modifier = Modifier.testTag("remove_holiday_$idx")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = stringResource(R.string.cd_delete_item),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (idx < appData.hr.lastIndex) HorizontalDivider()
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showAddHolidayDialog = true },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("add_holiday_range_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add holiday range")
+                }
             }
 
-            // 6b. Computer Lab free checker (compare another teacher's timetable photo)
-            ComputerLabSettingsCard(
-                appData = appData,
-                isScanningPhoto = isScanningLabTeacherImage,
-                onToggleEnabled = onToggleLabFreeEnabled,
-                onSelectRule = onSelectLabFreeRule,
-                onUploadTeacherPhoto = onUploadLabTeacherPhoto,
-                onOpenPasteText = { showPasteLabTextDialog = true },
-                onEditSavedGrid = onEditLabTeacherGrid,
-                onViewWeeklyMatches = { showWeeklyLabMatchesDialog = true },
-                onClearTeacherTimetable = onClearLabTeacherTimetable
-            )
+            // 5. Computer Lab Free
+            SettingsAccordionSection(
+                title = "Computer Lab Free",
+                summary = labSummary,
+                icon = Icons.Default.Computer,
+                badgeText = if (appData.labFreeEnabled) "ON" else null,
+                expanded = expandedGroup == SettingsGroup.COMPUTER_LAB,
+                testTag = "settings_group_computer_lab",
+                onToggle = { toggleGroup(SettingsGroup.COMPUTER_LAB) }
+            ) {
+                ComputerLabSettingsCard(
+                    appData = appData,
+                    isScanningPhoto = isScanningLabTeacherImage,
+                    onToggleEnabled = onToggleLabFreeEnabled,
+                    onSelectRule = onSelectLabFreeRule,
+                    onUploadTeacherPhoto = onUploadLabTeacherPhoto,
+                    onOpenPasteText = { showPasteLabTextDialog = true },
+                    onEditSavedGrid = onEditLabTeacherGrid,
+                    onViewWeeklyMatches = { showWeeklyLabMatchesDialog = true },
+                    onClearTeacherTimetable = onClearLabTeacherTimetable,
+                    embedded = true
+                )
+            }
 
-            // 7. Backup & Restore (Modular ZIP + Selective Restore + Legacy JSON)
-            SettingsSectionCard(title = "Backup & Restore") {
+            // 6. Backup, Auto-Backup & Reset
+            SettingsAccordionSection(
+                title = "Backup, Auto-Backup & Reset",
+                summary = backupSummary,
+                icon = Icons.Default.FolderZip,
+                badgeText = if (autoBackupConfig.enabled) autoBackupConfig.frequency.label else null,
+                expanded = expandedGroup == SettingsGroup.BACKUP_RESET,
+                testTag = "settings_group_backup_reset",
+                onToggle = { toggleGroup(SettingsGroup.BACKUP_RESET) }
+            ) {
+                SettingsSubsectionHeader("Manual Backup & Restore")
                 Text(
                     text = "Export chosen categories (Bell timings, Timetable, Teaching notes, Holidays & settings) into one portable .zip file, and selectively import only what you need.",
                     style = MaterialTheme.typography.bodySmall,
@@ -598,27 +753,29 @@ fun SettingsScreen(
                         Text("Paste JSON")
                     }
                 }
-            }
 
-            // 7b. Scheduled Auto-Backup (Daily, Weekly, Monthly)
-            AutoBackupCard(
-                config = autoBackupConfig,
-                savedBackups = autoBackupFiles,
-                isRunning = isRunningAutoBackup,
-                use24h = appData.h24,
-                onToggleEnabled = onToggleAutoBackupEnabled,
-                onSelectFrequency = onSelectAutoBackupFrequency,
-                onToggleModule = onToggleAutoBackupModule,
-                onPickCustomFolder = onPickAutoBackupFolder,
-                onClearCustomFolder = onClearAutoBackupFolder,
-                onRunBackupNow = onRunAutoBackupNow,
-                onRestoreBackup = onRestoreAutoBackup,
-                onShareBackup = onShareAutoBackup,
-                onDeleteBackup = onDeleteAutoBackup
-            )
+                HorizontalDivider()
 
-            // 8. Reset to original timetable (two taps to confirm, keeps theme)
-            SettingsSectionCard(title = "Reset") {
+                AutoBackupCard(
+                    config = autoBackupConfig,
+                    savedBackups = autoBackupFiles,
+                    isRunning = isRunningAutoBackup,
+                    use24h = appData.h24,
+                    onToggleEnabled = onToggleAutoBackupEnabled,
+                    onSelectFrequency = onSelectAutoBackupFrequency,
+                    onToggleModule = onToggleAutoBackupModule,
+                    onPickCustomFolder = onPickAutoBackupFolder,
+                    onClearCustomFolder = onClearAutoBackupFolder,
+                    onRunBackupNow = onRunAutoBackupNow,
+                    onRestoreBackup = onRestoreAutoBackup,
+                    onShareBackup = onShareAutoBackup,
+                    onDeleteBackup = onDeleteAutoBackup,
+                    embedded = true
+                )
+
+                HorizontalDivider()
+
+                SettingsSubsectionHeader("Reset")
                 Button(
                     onClick = {
                         if (!resetArmed) {
@@ -731,31 +888,130 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSectionCard(
+private fun SettingsAccordionSection(
     title: String,
+    summary: String,
+    icon: ImageVector,
+    expanded: Boolean,
+    testTag: String,
+    badgeText: String? = null,
+    onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(stiffness = 420f),
+        label = "settings_chevron_$testTag"
+    )
+
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (expanded) 2.dp else 1.dp),
+        border = if (expanded) {
+            BorderStroke(1.dp, BusYellow.copy(alpha = 0.75f))
+        } else {
+            null
+        },
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            content()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .heightIn(min = 64.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .testTag(testTag),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (expanded) BusYellow else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (expanded) BusYellowDarkInk else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!badgeText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BusYellow
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = BusYellowDarkInk,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .rotate(chevronRotation)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(animationSpec = spring(stiffness = 380f)) + fadeIn(),
+                exit = shrinkVertically(animationSpec = spring(stiffness = 380f)) + fadeOut()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        content()
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun SettingsSubsectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary
+    )
 }
 
 @Composable

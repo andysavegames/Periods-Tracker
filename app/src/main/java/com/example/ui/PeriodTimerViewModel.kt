@@ -212,7 +212,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         val targetDow = DayOfWeek.of(weekdayNumber.coerceIn(1, 6))
         val delta = (targetDow.value - today.dayOfWeek.value).toLong()
         val dateForWeekday = today.plusDays(delta)
-        _editTarget.value = PeriodEditTarget(dateForWeekday, periodIndex, defaultPermanent = true)
+        _editTarget.value = PeriodEditTarget(dateForWeekday, periodIndex, defaultPermanent = false)
     }
 
     fun openCurrentPeriodEditor() {

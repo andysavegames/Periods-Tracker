@@ -100,6 +100,7 @@ import com.example.ui.components.SelectiveBackupImportDialog
 import com.example.ui.screens.DayScreen
 import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.NowScreen
+import com.example.ui.screens.SettingsGroup
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WeekScreen
 import com.example.ui.theme.BusYellow
@@ -206,6 +207,8 @@ private fun PeriodTimerAppShell(
             viewModel.showMessage("Notifications denied — enable in Android Settings anytime.")
         }
     }
+
+    var requestedSettingsGroup by remember { mutableStateOf<SettingsGroup?>(null) }
 
     val spreadsheetPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -456,7 +459,10 @@ private fun PeriodTimerAppShell(
                             onCopyBackupFromNudge = { copyBackupAction(true) },
                             onDismissBackupNudge = viewModel::dismissBackupNudge,
                             onSelectActiveBellSchedule = viewModel::setActiveBellSchedule,
-                            onOpenBellSettings = { viewModel.selectTab(AppTab.SETTINGS) },
+                            onOpenBellSettings = {
+                                requestedSettingsGroup = SettingsGroup.BELL_TIMINGS
+                                viewModel.selectTab(AppTab.SETTINGS)
+                            },
                             liveLabStatus = liveLabStatus
                         )
 
@@ -618,6 +624,8 @@ private fun PeriodTimerAppShell(
                             onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
                             onEditLabTeacherGrid = viewModel::openLabTeacherGridEditor,
                             onClearLabTeacherTimetable = viewModel::clearLabTeacherTimetable,
+                            requestedExpandedGroup = requestedSettingsGroup,
+                            onConsumeRequestedGroup = { requestedSettingsGroup = null },
                             onResetTimetable = viewModel::resetToOriginalTimetable,
                             onShowMessage = viewModel::showMessage
                         )
