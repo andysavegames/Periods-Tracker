@@ -225,6 +225,23 @@ object ScheduleEngine {
         return raw.sortedBy { it.s }
     }
 
+    fun defaultScheduleDisplayName(data: AppData): String {
+        val first = data.bells.minByOrNull { it.s }
+        return if (first != null) {
+            "Default (${formatMinutesClock(first.s, data.h24)})"
+        } else {
+            "Default"
+        }
+    }
+
+    fun scheduleTimeSpanLabel(slots: List<BellSlot>, use24h: Boolean): String {
+        if (slots.isEmpty()) return ""
+        val sorted = slots.sortedBy { it.s }
+        val start = formatMinutesClock(sorted.first().s, use24h)
+        val end = formatMinutesClock(sorted.last().e, use24h)
+        return "$start – $end"
+    }
+
     fun weeklyPeriodText(data: AppData, date: LocalDate, periodIndex: Int): String {
         val wk = weekdayKey(date) ?: return ""
         val row = data.tt[wk] ?: return ""

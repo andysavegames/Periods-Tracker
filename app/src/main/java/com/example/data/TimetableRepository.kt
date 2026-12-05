@@ -370,19 +370,30 @@ class TimetableRepository(private val context: Context) {
         current.copy(sched = nextSched)
     }
 
-    suspend fun saveBellSchedule(scheduleName: String?, slots: List<BellSlot>): AppData = updateData { current ->
-        val sorted = slots.sortedBy { it.s }
-        if (scheduleName.isNullOrBlank()) {
-            current.copy(bells = sorted)
-        } else {
-            current.copy(prof = current.prof + (scheduleName to sorted))
-        }
+    suspend fun saveBellSchedule(
+        scheduleName: String?,
+        slots: List<BellSlot>,
+        activateForAllDays: Boolean = true
+    ): AppData = updateData { current ->
+        applySaveBellSchedule(
+            current = current,
+            scheduleName = scheduleName,
+            slots = slots,
+            activateForAllDays = activateForAllDays
+        )
     }
 
-    suspend fun createBellScheduleCopy(newName: String, sourceSlots: List<BellSlot>): AppData = updateData { current ->
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return@updateData current
-        current.copy(prof = current.prof + (trimmed to sourceSlots.sortedBy { it.s }))
+    suspend fun createBellScheduleCopy(
+        newName: String,
+        sourceSlots: List<BellSlot>,
+        activateForAllDays: Boolean = true
+    ): AppData = updateData { current ->
+        applyCreateBellScheduleCopy(
+            current = current,
+            newName = newName,
+            sourceSlots = sourceSlots,
+            activateForAllDays = activateForAllDays
+        )
     }
 
     suspend fun deleteBellSchedule(scheduleName: String): AppData = updateData { current ->
@@ -393,8 +404,7 @@ class TimetableRepository(private val context: Context) {
     }
 
     suspend fun setActiveBellSchedule(scheduleName: String?): AppData = updateData { current ->
-        val resolved = scheduleName?.takeIf { current.prof.containsKey(it) }
-        current.copy(activeProfile = resolved)
+        applySetActiveBellSchedule(current = current, scheduleName = scheduleName)
     }
 
     suspend fun applyParsedBellSchedule(
@@ -402,20 +412,12 @@ class TimetableRepository(private val context: Context) {
         slots: List<BellSlot>,
         activateForAllDays: Boolean
     ): AppData = updateData { current ->
-        val sorted = slots.sortedBy { it.s }
-        val trimmedName = targetPresetName?.trim().orEmpty()
-        if (trimmedName.isEmpty()) {
-            // Replace base Default schedule and make Default active if requested
-            current.copy(
-                bells = sorted,
-                activeProfile = if (activateForAllDays) null else current.activeProfile
-            )
-        } else {
-            current.copy(
-                prof = current.prof + (trimmedName to sorted),
-                activeProfile = if (activateForAllDays) trimmedName else current.activeProfile
-            )
-        }
+        applySaveBellSchedule(
+            current = current,
+            scheduleName = targetPresetName?.trim().takeUnless { it.isNullOrEmpty() },
+            slots = slots,
+            activateForAllDays = activateForAllDays
+        )
     }
 
     suspend fun addHolidayRange(name: String, fromDate: LocalDate, toDate: LocalDate): AppData = updateData { current ->
@@ -441,9 +443,13 @@ class TimetableRepository(private val context: Context) {
 
     suspend fun applySpreadsheetImport(result: SpreadsheetImportResult): AppData = updateData { current ->
         if (!result.success) return@updateData current
+        val todayIso = ScheduleEngine.isoDate(LocalDate.now())
+        val updatedBells = result.bells != null
         current.copy(
             tt = result.timetable ?: current.tt,
             bells = result.bells ?: current.bells,
+            activeProfile = if (updatedBells) null else current.activeProfile,
+            sched = if (updatedBells) current.sched - todayIso else current.sched,
             teacher = result.teacherName?.takeIf { it.isNotBlank() } ?: current.teacher,
             // Importing clears one-day overrides, but keeps notes, topics, holidays and schedules
             ov = emptyMap()
@@ -550,6 +556,79 @@ class TimetableRepository(private val context: Context) {
                 }
             }
             return nextTp to removedTotal
+        }
+
+        /**
+         * Pure helper for saving a bell schedule (Default when [scheduleName] is null/blank, or a
+         * named preset in [AppData.prof]). When [activateForAllDays] is true, activates that
+         * schedule globally and clears any stale per-date override on [today] while preserving
+         * explicit overrides scheduled for other dates.
+         */
+        fun applySaveBellSchedule(
+            current: AppData,
+            scheduleName: String?,
+            slots: List<BellSlot>,
+            activateForAllDays: Boolean = true,
+            today: LocalDate = LocalDate.now()
+        ): AppData {
+            val sorted = slots.sortedBy { it.s }
+            val trimmedName = scheduleName?.trim().orEmpty()
+            val nextSched = if (activateForAllDays) {
+                current.sched - ScheduleEngine.isoDate(today)
+            } else {
+                current.sched
+            }
+            return if (trimmedName.isEmpty()) {
+                current.copy(
+                    bells = sorted,
+                    activeProfile = if (activateForAllDays) null else current.activeProfile,
+                    sched = nextSched
+                )
+            } else {
+                current.copy(
+                    prof = current.prof + (trimmedName to sorted),
+                    activeProfile = if (activateForAllDays) trimmedName else current.activeProfile,
+                    sched = nextSched
+                )
+            }
+        }
+
+        /**
+         * Pure helper for creating a named copy of bell slots and optionally activating it immediately.
+         */
+        fun applyCreateBellScheduleCopy(
+            current: AppData,
+            newName: String,
+            sourceSlots: List<BellSlot>,
+            activateForAllDays: Boolean = true,
+            today: LocalDate = LocalDate.now()
+        ): AppData {
+            val trimmed = newName.trim()
+            if (trimmed.isEmpty()) return current
+            return applySaveBellSchedule(
+                current = current,
+                scheduleName = trimmed,
+                slots = sourceSlots,
+                activateForAllDays = activateForAllDays,
+                today = today
+            )
+        }
+
+        /**
+         * Pure helper for switching the global active bell schedule and clearing any stale
+         * single-day override on [today] so the Now screen updates immediately.
+         */
+        fun applySetActiveBellSchedule(
+            current: AppData,
+            scheduleName: String?,
+            today: LocalDate = LocalDate.now()
+        ): AppData {
+            val resolved = scheduleName?.takeIf { current.prof.containsKey(it) }
+            val nextSched = current.sched - ScheduleEngine.isoDate(today)
+            return current.copy(
+                activeProfile = resolved,
+                sched = nextSched
+            )
         }
     }
 }

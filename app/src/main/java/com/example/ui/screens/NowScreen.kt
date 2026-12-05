@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,18 +27,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +55,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +86,7 @@ import com.example.ui.theme.NavyHeroTop
 import com.example.ui.theme.TabularClockStyle
 import com.example.ui.theme.TealRelaxedBottom
 import com.example.ui.theme.TealRelaxedTop
+import java.time.LocalDate
 
 @Composable
 fun NowScreen(
@@ -93,6 +103,8 @@ fun NowScreen(
     onToggleMuteToday: () -> Unit,
     onCopyBackupFromNudge: () -> Unit,
     onDismissBackupNudge: () -> Unit,
+    onSelectActiveBellSchedule: (String?) -> Unit = {},
+    onOpenBellSettings: () -> Unit = {},
     liveLabStatus: ComputerLabLiveStatus? = null,
     modifier: Modifier = Modifier
 ) {
@@ -210,6 +222,15 @@ fun NowScreen(
                     }
                 }
             }
+
+            // Active bell schedule chip with one-tap quick switcher
+            ActiveBellQuickSwitcherBar(
+                appData = appData,
+                today = liveState.now.toLocalDate(),
+                onSelectSchedule = onSelectActiveBellSchedule,
+                onOpenBellSettings = onOpenBellSettings,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             // Main Hero Card
             HeroLiveCard(
@@ -992,6 +1013,217 @@ private fun PermissionCard(
             ) {
                 Text(buttonLabel)
             }
+        }
+    }
+}
+
+@Composable
+private fun ActiveBellQuickSwitcherBar(
+    appData: AppData,
+    today: LocalDate,
+    onSelectSchedule: (String?) -> Unit,
+    onOpenBellSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val dateOverride = ScheduleEngine.dateOverrideScheduleName(appData, today)
+    val activeGlobal = ScheduleEngine.effectiveActiveProfileName(appData)
+    val defaultName = remember(appData.bells, appData.h24) {
+        ScheduleEngine.defaultScheduleDisplayName(appData)
+    }
+    val todayBells = remember(appData, today) {
+        ScheduleEngine.effectiveBellsForDate(appData, today)
+    }
+    val todaySpan = remember(todayBells, appData.h24) {
+        ScheduleEngine.scheduleTimeSpanLabel(todayBells, appData.h24)
+    }
+    val activeTitle = when {
+        dateOverride != null -> "Today only: $dateOverride"
+        activeGlobal != null -> "Bell: $activeGlobal"
+        else -> "Bell: $defaultName"
+    }
+    val effectiveNameForToday = dateOverride ?: activeGlobal
+
+    Box(modifier = modifier) {
+        Surface(
+            onClick = { menuExpanded = true },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp,
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .testTag("now_active_bell_switcher_chip")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = BusYellow,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = "Active bell schedule",
+                            tint = BusYellowDarkInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (todaySpan.isNotEmpty()) {
+                        Text(
+                            text = todaySpan,
+                            style = TabularClockStyle.copy(fontSize = 12.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "Switch",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Switch active bell schedule",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            modifier = Modifier.testTag("now_active_bell_dropdown_menu")
+        ) {
+            val defaultSpan = ScheduleEngine.scheduleTimeSpanLabel(appData.bells, appData.h24)
+            val isDefaultSelected = effectiveNameForToday == null
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = defaultName,
+                            fontWeight = if (isDefaultSelected) FontWeight.Bold else FontWeight.Normal
+                        )
+                        if (defaultSpan.isNotEmpty()) {
+                            Text(
+                                text = defaultSpan,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                leadingIcon = if (isDefaultSelected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Active",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else null,
+                onClick = {
+                    menuExpanded = false
+                    onSelectSchedule(null)
+                },
+                modifier = Modifier.testTag("now_bell_option_default")
+            )
+
+            appData.prof.keys.sorted().forEach { name ->
+                val slots = appData.prof[name].orEmpty()
+                val span = ScheduleEngine.scheduleTimeSpanLabel(slots, appData.h24)
+                val isSelected = effectiveNameForToday == name
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = name,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                            if (span.isNotEmpty()) {
+                                Text(
+                                    text = span,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    leadingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Active",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        menuExpanded = false
+                        onSelectSchedule(name)
+                    },
+                    modifier = Modifier.testTag("now_bell_option_${name.lowercase().replace(Regex("[^a-z0-9]+"), "_")}")
+                )
+            }
+
+            HorizontalDivider()
+
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "Edit bell times in Settings",
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onOpenBellSettings()
+                },
+                modifier = Modifier.testTag("now_bell_open_settings_option")
+            )
         }
     }
 }

@@ -502,10 +502,11 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun saveBellSchedule(scheduleName: String?, slots: List<BellSlot>) {
         viewModelScope.launch {
-            val updated = repo.saveBellSchedule(scheduleName, slots)
+            val updated = repo.saveBellSchedule(scheduleName, slots, activateForAllDays = true)
             syncSystemSurfaces(updated)
             _showBackupNudge.value = true
-            showMessage("Saved ${scheduleName ?: "Default"} bell timings.")
+            val label = scheduleName ?: ScheduleEngine.defaultScheduleDisplayName(updated)
+            showMessage("Saved & activated \"$label\" for all school days.")
         }
     }
 
@@ -513,10 +514,10 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val trimmed = name.trim()
             if (trimmed.isEmpty()) return@launch
-            val updated = repo.createBellScheduleCopy(trimmed, slots)
+            val updated = repo.createBellScheduleCopy(trimmed, slots, activateForAllDays = true)
             syncSystemSurfaces(updated)
             _showBackupNudge.value = true
-            showMessage("Created schedule \"$trimmed\".")
+            showMessage("Created & activated \"$trimmed\" for all school days.")
         }
     }
 
@@ -532,8 +533,8 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val updated = repo.setActiveBellSchedule(scheduleName)
             syncSystemSurfaces(updated)
-            val label = scheduleName ?: "Default (7:30 AM)"
-            showMessage("Now using \"$label\" for all school days.")
+            val label = scheduleName ?: ScheduleEngine.defaultScheduleDisplayName(updated)
+            showMessage("Active bell schedule: \"$label\" for all school days.")
         }
     }
 

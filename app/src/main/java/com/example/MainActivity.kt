@@ -455,6 +455,8 @@ private fun PeriodTimerAppShell(
                             onToggleMuteToday = viewModel::toggleMuteToday,
                             onCopyBackupFromNudge = { copyBackupAction(true) },
                             onDismissBackupNudge = viewModel::dismissBackupNudge,
+                            onSelectActiveBellSchedule = viewModel::setActiveBellSchedule,
+                            onOpenBellSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                             liveLabStatus = liveLabStatus
                         )
 

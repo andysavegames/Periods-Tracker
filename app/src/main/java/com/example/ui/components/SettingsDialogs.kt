@@ -108,10 +108,12 @@ fun BellScheduleEditorCard(
     var newScheduleNameInput by remember { mutableStateOf("") }
 
     val baseStartLabel = remember(appData.bells, appData.h24) {
-        val first = appData.bells.minByOrNull { it.s }
-        if (first != null) "Default (${ScheduleEngine.formatMinutesClock(first.s, appData.h24)})" else "Default"
+        ScheduleEngine.defaultScheduleDisplayName(appData)
     }
-    val isViewingActive = selectedScheduleName == activeGlobalName
+    val activeSpanLabel = remember(activeSlots, appData.h24) {
+        ScheduleEngine.scheduleTimeSpanLabel(activeSlots, appData.h24)
+    }
+    val activeBadgeLabel = activeGlobalName ?: baseStartLabel
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -139,7 +141,7 @@ fun BellScheduleEditorCard(
                     color = BusYellow
                 ) {
                     Text(
-                        text = "Active: ${activeGlobalName ?: "Default"}",
+                        text = "Active: $activeBadgeLabel",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = BusYellowDarkInk,
@@ -148,10 +150,10 @@ fun BellScheduleEditorCard(
                 }
             }
 
-            // 1. Preset Switcher Chips (one-tap view + activate for all days)
+            // 1. Preset Switcher Chips (one-tap view & activate immediately for all days)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Saved schedules",
+                    text = "Saved schedules (tap any to activate immediately)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -165,7 +167,12 @@ fun BellScheduleEditorCard(
                         selected = selectedScheduleName == null,
                         isActiveGlobal = activeGlobalName == null,
                         testTag = "bell_preset_default",
-                        onClick = { selectedScheduleName = null }
+                        onClick = {
+                            selectedScheduleName = null
+                            if (activeGlobalName != null) {
+                                onSetActiveSchedule(null)
+                            }
+                        }
                     )
                     appData.prof.keys.sorted().forEach { name ->
                         PresetScheduleChip(
@@ -173,59 +180,51 @@ fun BellScheduleEditorCard(
                             selected = selectedScheduleName == name,
                             isActiveGlobal = activeGlobalName == name,
                             testTag = "bell_preset_${name.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
-                            onClick = { selectedScheduleName = name }
+                            onClick = {
+                                selectedScheduleName = name
+                                if (activeGlobalName != name) {
+                                    onSetActiveSchedule(name)
+                                }
+                            }
                         )
                     }
                 }
             }
 
-            // One-tap activate / copy / delete bar
+            // Live active status + copy / delete bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!isViewingActive) {
-                    Button(
-                        onClick = { onSetActiveSchedule(selectedScheduleName) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BusYellow,
-                            contentColor = BusYellowDarkInk
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("bell_activate_for_all_days_button")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("bell_active_status_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Use for all days", fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Active for all school days",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+                        Text(
+                            text = if (activeSpanLabel.isNotEmpty()) {
+                                "Active for all days • $activeSpanLabel"
+                            } else {
+                                "Active for all school days"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     }
                 }
 
@@ -556,7 +555,7 @@ fun BellScheduleEditorCard(
             title = { Text("Create bell schedule") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Creates a copy of the currently selected bell times. You can activate it for all days or assign it to a single date.")
+                    Text("Creates a copy of the current bell times and activates it immediately for all school days.")
                     OutlinedTextField(
                         value = newScheduleNameInput,
                         onValueChange = { newScheduleNameInput = it },

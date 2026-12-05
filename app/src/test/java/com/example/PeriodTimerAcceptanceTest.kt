@@ -1044,6 +1044,92 @@ class PeriodTimerAcceptanceTest {
         assertEquals(2, summaryFreeOnly.busyLabPeriods)
     }
 
+    @Test
+    fun check21_bellScheduleActivation_immediateApplyClearsTodayOverrideAndUpdatesNextClass() {
+        val today = LocalDate.of(2026, 11, 30) // Monday
+        val futureExamDate = LocalDate.of(2026, 12, 4) // Friday
+        val twoPm = LocalDateTime.of(2026, 11, 30, 14, 0, 0) // 2:00 PM
+
+        // Under Default bells (7:30 AM – 1:40 PM), 2:00 PM is SchoolOver and next class uses Default (7:50 AM)
+        val initialLive = ScheduleEngine.evaluateLiveState(defaultData, twoPm)
+        assertTrue(initialLive.phase is LiveSchedulePhase.SchoolOver)
+        val initialNext = (initialLive.phase as LiveSchedulePhase.SchoolOver).nextSchoolDay
+        assertEquals(7 * 60 + 50, initialNext?.startMinutes)
+
+        // 1. Editing Winter preset immediately activates it AND clears stale today override while preserving future overrides
+        val customWinter = DefaultSeedData.winterBells().map { slot ->
+            if (slot.k == 0) slot.copy(s = 10 * 60 + 5, e = 10 * 60 + 45) else slot
+        }
+        val withStaleTodayAndFuture = defaultData.copy(
+            sched = mapOf(
+                ScheduleEngine.isoDate(today) to "NonExistentOld",
+                ScheduleEngine.isoDate(futureExamDate) to DefaultSeedData.WINTER_PRESET_NAME
+            )
+        )
+        val afterEditWinter = TimetableRepository.applySaveBellSchedule(
+            current = withStaleTodayAndFuture,
+            scheduleName = DefaultSeedData.WINTER_PRESET_NAME,
+            slots = customWinter,
+            activateForAllDays = true,
+            today = today
+        )
+        assertEquals(DefaultSeedData.WINTER_PRESET_NAME, afterEditWinter.activeProfile)
+        assertFalse(afterEditWinter.sched.containsKey(ScheduleEngine.isoDate(today)))
+        assertEquals(DefaultSeedData.WINTER_PRESET_NAME, afterEditWinter.sched[ScheduleEngine.isoDate(futureExamDate)])
+
+        // At 2:00 PM under Winter bells, we are now inside Period VI (13:35–14:10), NOT SchoolOver!
+        val liveWinter2pm = ScheduleEngine.evaluateLiveState(afterEditWinter, twoPm)
+        assertTrue(liveWinter2pm.phase is LiveSchedulePhase.InSlot)
+        assertEquals(5, (liveWinter2pm.phase as LiveSchedulePhase.InSlot).slot.k)
+
+        // After Winter school ends (4:00 PM), next school day first class uses edited Winter Period I (10:05 AM)
+        val fourPm = LocalDateTime.of(2026, 11, 30, 16, 0, 0)
+        val liveWinter4pm = ScheduleEngine.evaluateLiveState(afterEditWinter, fourPm)
+        assertTrue(liveWinter4pm.phase is LiveSchedulePhase.SchoolOver)
+        val nextWinterClass = (liveWinter4pm.phase as LiveSchedulePhase.SchoolOver).nextSchoolDay
+        assertEquals(10 * 60 + 5, nextWinterClass?.startMinutes)
+        assertTrue(nextWinterClass?.formattedSummary?.contains("10:05 AM") == true)
+
+        // 2. Editing Default bells (shifted +60 min -> starts 8:30 AM, Period I 8:50 AM) immediately activates Default
+        val shiftedDefault = BellNoticeParser.shiftAllSlots(defaultData.bells, 60).getOrThrow()
+        val afterEditDefault = TimetableRepository.applySaveBellSchedule(
+            current = afterEditWinter,
+            scheduleName = null,
+            slots = shiftedDefault,
+            activateForAllDays = true,
+            today = today
+        )
+        assertNull(afterEditDefault.activeProfile)
+        assertEquals("Default (8:30 AM)", ScheduleEngine.defaultScheduleDisplayName(afterEditDefault))
+        assertEquals("8:30 AM – 2:40 PM", ScheduleEngine.scheduleTimeSpanLabel(afterEditDefault.bells, use24h = false))
+        val liveDefault4pm = ScheduleEngine.evaluateLiveState(afterEditDefault, fourPm)
+        assertTrue(liveDefault4pm.phase is LiveSchedulePhase.SchoolOver)
+        assertEquals(8 * 60 + 50, (liveDefault4pm.phase as LiveSchedulePhase.SchoolOver).nextSchoolDay?.startMinutes)
+
+        // 3. Creating a schedule copy activates it immediately; switching back via applySetActiveBellSchedule clears today override
+        val afterCopy = TimetableRepository.applyCreateBellScheduleCopy(
+            current = afterEditDefault,
+            newName = "Half Day",
+            sourceSlots = DefaultSeedData.winterBells(),
+            activateForAllDays = true,
+            today = today
+        )
+        assertEquals("Half Day", afterCopy.activeProfile)
+        assertTrue(afterCopy.prof.containsKey("Half Day"))
+
+        val withTodayOverride = afterCopy.copy(
+            sched = afterCopy.sched + (ScheduleEngine.isoDate(today) to DefaultSeedData.WINTER_PRESET_NAME)
+        )
+        val switchedToDefault = TimetableRepository.applySetActiveBellSchedule(
+            current = withTodayOverride,
+            scheduleName = null,
+            today = today
+        )
+        assertNull(switchedToDefault.activeProfile)
+        assertFalse(switchedToDefault.sched.containsKey(ScheduleEngine.isoDate(today)))
+        assertEquals(DefaultSeedData.WINTER_PRESET_NAME, switchedToDefault.sched[ScheduleEngine.isoDate(futureExamDate)])
+    }
+
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")
