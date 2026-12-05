@@ -1,38 +1,72 @@
-name: Build APK
+name: Build & Release APK
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+permissions:
+  contents: write
 
-      - uses: actions/setup-java@v5
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+      VERSION_NAME: 1.0.${{ github.run_number }}
+      RELEASE_TAG: v1.0.${{ github.run_number }}
+      APK_NAME: PeriodTimer-v1.0.${{ github.run_number }}.apk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Ensure debug keystore exists
+      - name: Restore consistent signing keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "ERROR: debug.keystore.base64 is missing from the repository." >&2
+            echo "Refusing to generate a random keystore because that causes Android package-conflict errors." >&2
+            exit 1
           fi
+          tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.3.1
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build versioned APK
+        run: |
+          gradle assembleDebug \
+            -PappVersionCode="${VERSION_CODE}" \
+            -PappVersionName="${VERSION_NAME}" \
+            --no-daemon
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/${APK_NAME}"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: period-timer-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: period-timer-apk-${{ env.RELEASE_TAG }}
+          path: dist/${{ env.APK_NAME }}
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "dist/${APK_NAME}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "dist/${APK_NAME}" \
+              --title "Period Timer ${RELEASE_TAG}" \
+              --generate-notes \
+              --latest
+          fi
