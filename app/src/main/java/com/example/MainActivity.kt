@@ -99,6 +99,7 @@ import com.example.ui.components.ComputerLabReviewCompareDialog
 import com.example.ui.components.ParsedTimetableReviewDialog
 import com.example.ui.components.PeriodEditSheet
 import com.example.ui.components.SelectiveBackupImportDialog
+import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.DayScreen
 import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.NowScreen
@@ -179,6 +180,7 @@ private fun PeriodTimerAppShell(
     val isRunningAutoBackup by viewModel.isRunningAutoBackup.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
+    val pendingUpdatePrompt by viewModel.pendingUpdatePrompt.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -669,6 +671,7 @@ private fun PeriodTimerAppShell(
                             isCheckingUpdate = isCheckingUpdate,
                             updateCheckResult = updateCheckResult,
                             onCheckForUpdate = viewModel::checkForGitHubUpdate,
+                            onClearIgnoredUpdateTag = viewModel::clearIgnoredUpdateVersion,
                             onOpenExternalUrl = openExternalUrlAction,
                             onPickCustomBellChime = {
                                 val existingUri = appData.customChimeUri
@@ -774,6 +777,19 @@ private fun PeriodTimerAppShell(
             onConfirmImport = { selectedModules, notesMode ->
                 viewModel.confirmSelectiveBackupImport(selectedModules, notesMode)
             }
+        )
+    }
+
+    // Automatic or manual GitHub Releases update popup (Download / Ignore / Later)
+    pendingUpdatePrompt?.let { update ->
+        UpdateAvailableDialog(
+            update = update,
+            onDownload = { url ->
+                viewModel.dismissUpdatePromptForSession()
+                openExternalUrlAction(url)
+            },
+            onIgnoreVersion = viewModel::ignoreUpdateVersion,
+            onRemindLater = viewModel::dismissUpdatePromptForSession
         )
     }
 }

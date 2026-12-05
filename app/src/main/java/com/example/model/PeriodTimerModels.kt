@@ -90,7 +90,9 @@ data class AppData(
     val chimeStyle: String = "default", // "default", "school_bell", "soft_chime", "double_tone", "custom"
     val customChimeUri: String = "",
     val customChimeTitle: String = "",
-    val githubRepo: String = "",
+    val githubRepo: String = DefaultSeedData.DEFAULT_GITHUB_REPO,
+    val autoCheckUpdates: Boolean = true,
+    val ignoredUpdateTag: String = "",
     val syllabus: List<SyllabusSubjectTrack> = emptyList()
 )
 
@@ -104,6 +106,7 @@ object SlotType {
 object DefaultSeedData {
     val ROMAN_PERIODS = listOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
     const val WINTER_PRESET_NAME = "Winter (9:40 AM)"
+    const val DEFAULT_GITHUB_REPO = "andysavegames/Periods-Tracker"
 
     fun defaultBells(): List<BellSlot> = listOf(
         BellSlot(n = "Morning assembly", t = SlotType.ASSEMBLY, k = null, s = 7 * 60 + 30, e = 7 * 60 + 50),

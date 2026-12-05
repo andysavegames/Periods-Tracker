@@ -34,6 +34,7 @@ import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
 import com.example.domain.SyllabusSyncEngine
 import com.example.domain.TimetableGridParser
+import com.example.domain.UpdateCheckResult
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
@@ -1171,6 +1172,26 @@ class PeriodTimerAcceptanceTest {
             "https://github.com/teacher/period-timer/releases/download/v1.0.12/PeriodTimer-v1.0.12.apk",
             parsedRelease.apkDownloadUrl
         )
+
+        // Automatic startup popup gating (Download / Ignore / newer version re-triggers)
+        val avail12 = UpdateCheckResult.UpdateAvailable(currentVersion = "v1.0.11", release = parsedRelease)
+        val avail13 = UpdateCheckResult.UpdateAvailable(
+            currentVersion = "v1.0.11",
+            release = parsedRelease.copy(tagName = "v1.0.13")
+        )
+        assertTrue(GitHubUpdateChecker.shouldShowAutomaticPopup(true, "", avail12))
+        assertFalse(GitHubUpdateChecker.shouldShowAutomaticPopup(true, "v1.0.12", avail12))
+        assertFalse(GitHubUpdateChecker.shouldShowAutomaticPopup(true, "V1.0.12", avail12))
+        assertTrue(GitHubUpdateChecker.shouldShowAutomaticPopup(true, "v1.0.12", avail13))
+        assertFalse(GitHubUpdateChecker.shouldShowAutomaticPopup(false, "", avail12))
+        assertFalse(
+            GitHubUpdateChecker.shouldShowAutomaticPopup(
+                true,
+                "",
+                UpdateCheckResult.UpToDate("v1.0.12", "v1.0.12", parsedRelease.htmlUrl)
+            )
+        )
+        assertFalse(GitHubUpdateChecker.shouldShowAutomaticPopup(true, "", UpdateCheckResult.Error("Offline")))
 
         // 2. Spoken Bell Announcements & Chime Styles
         assertEquals(BellChimeStyle.SCHOOL_BELL, BellChimeStyle.fromId("school_bell"))

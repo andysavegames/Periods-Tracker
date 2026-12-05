@@ -164,6 +164,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult?>(null)
     val updateCheckResult: StateFlow<UpdateCheckResult?> = _updateCheckResult.asStateFlow()
 
+    private val _pendingUpdatePrompt = MutableStateFlow<UpdateCheckResult.UpdateAvailable?>(null)
+    val pendingUpdatePrompt: StateFlow<UpdateCheckResult.UpdateAvailable?> = _pendingUpdatePrompt.asStateFlow()
+
     private var lastSyncedPhaseKey: String? = null
 
     init {
@@ -198,6 +201,32 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
             _autoBackupFiles.value = withContext(Dispatchers.IO) {
                 AutoBackupManager.listSavedAutoBackups(ctx)
+            }
+
+            if (snapshot.autoCheckUpdates) {
+                val repoSlug = snapshot.githubRepo.trim().ifBlank { DefaultSeedData.DEFAULT_GITHUB_REPO }
+                val autoResult = runCatching {
+                    withContext(Dispatchers.IO) {
+                        GitHubUpdateChecker.checkLatestRelease(
+                            rawRepoInput = repoSlug,
+                            currentVersionName = BuildConfig.VERSION_NAME,
+                            currentVersionCode = BuildConfig.VERSION_CODE
+                        )
+                    }
+                }.getOrNull()
+                if (autoResult != null) {
+                    if (autoResult !is UpdateCheckResult.Error) {
+                        _updateCheckResult.value = autoResult
+                    }
+                    if (GitHubUpdateChecker.shouldShowAutomaticPopup(
+                            autoCheckEnabled = snapshot.autoCheckUpdates,
+                            ignoredUpdateTag = snapshot.ignoredUpdateTag,
+                            result = autoResult
+                        )
+                    ) {
+                        _pendingUpdatePrompt.value = autoResult as UpdateCheckResult.UpdateAvailable
+                    }
+                }
             }
         }
     }
@@ -845,7 +874,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             _isCheckingUpdate.value = true
             try {
-                val trimmed = rawRepoInput.trim()
+                val trimmed = rawRepoInput.trim().ifBlank { DefaultSeedData.DEFAULT_GITHUB_REPO }
                 val normalized = GitHubUpdateChecker.normalizeRepoSlug(trimmed)
                 if (normalized != null) {
                     repo.updateData { it.copy(githubRepo = normalized) }
@@ -858,9 +887,33 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 _updateCheckResult.value = result
+                if (result is UpdateCheckResult.UpdateAvailable) {
+                    _pendingUpdatePrompt.value = result
+                }
             } finally {
                 _isCheckingUpdate.value = false
             }
+        }
+    }
+
+    fun dismissUpdatePromptForSession() {
+        _pendingUpdatePrompt.value = null
+    }
+
+    fun ignoreUpdateVersion(tagName: String) {
+        _pendingUpdatePrompt.value = null
+        val cleanTag = tagName.trim()
+        if (cleanTag.isEmpty()) return
+        viewModelScope.launch {
+            repo.updateData { it.copy(ignoredUpdateTag = cleanTag) }
+            showMessage("Ignored update $cleanTag. You'll be notified again for newer releases.")
+        }
+    }
+
+    fun clearIgnoredUpdateVersion() {
+        viewModelScope.launch {
+            repo.updateData { it.copy(ignoredUpdateTag = "") }
+            showMessage("Cleared ignored version.")
         }
     }
 

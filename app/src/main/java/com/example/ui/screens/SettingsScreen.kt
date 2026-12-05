@@ -178,6 +178,7 @@ fun SettingsScreen(
     isCheckingUpdate: Boolean = false,
     updateCheckResult: UpdateCheckResult? = null,
     onCheckForUpdate: (String) -> Unit = {},
+    onClearIgnoredUpdateTag: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onPickCustomBellChime: () -> Unit = {},
     onPreviewBellChime: () -> Unit = {},
@@ -922,8 +923,14 @@ fun SettingsScreen(
             ) {
                 AppUpdatesCard(
                     savedGithubRepo = appData.githubRepo,
+                    autoCheckUpdates = appData.autoCheckUpdates,
+                    ignoredUpdateTag = appData.ignoredUpdateTag,
                     isChecking = isCheckingUpdate,
                     updateResult = updateCheckResult,
+                    onToggleAutoCheck = { enabled ->
+                        onUpdateSettings { it.copy(autoCheckUpdates = enabled) }
+                    },
+                    onClearIgnoredTag = onClearIgnoredUpdateTag,
                     onSaveRepo = { repoInput ->
                         onUpdateSettings { it.copy(githubRepo = repoInput) }
                     },

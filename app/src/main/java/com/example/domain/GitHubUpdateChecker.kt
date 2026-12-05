@@ -197,4 +197,20 @@ object GitHubUpdateChecker {
             conn?.disconnect()
         }
     }
+
+    /**
+     * Returns true when an automatic startup check found a newer release that the user
+     * has not explicitly chosen to ignore.
+     */
+    fun shouldShowAutomaticPopup(
+        autoCheckEnabled: Boolean,
+        ignoredUpdateTag: String,
+        result: UpdateCheckResult
+    ): Boolean {
+        if (!autoCheckEnabled) return false
+        if (result !is UpdateCheckResult.UpdateAvailable) return false
+        val remoteTag = result.release.tagName.trim()
+        if (remoteTag.isEmpty()) return false
+        return !remoteTag.equals(ignoredUpdateTag.trim(), ignoreCase = true)
+    }
 }
