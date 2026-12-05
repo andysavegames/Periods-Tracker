@@ -11,6 +11,7 @@ import com.example.data.NotesDraftStore
 import com.example.data.NotesDraftStoreState
 import com.example.data.RecoverableNotesDraft
 import com.example.data.TimetableRepository
+import com.example.domain.ApkUpdateDownloader
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParser
 import com.example.domain.ComputerLabComparator
@@ -35,6 +36,7 @@ import com.example.domain.SpreadsheetImporter
 import com.example.domain.SyllabusSyncEngine
 import com.example.domain.TimetableGridParser
 import com.example.domain.UpdateCheckResult
+import com.example.domain.UpdateDownloadState
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
@@ -1192,6 +1194,58 @@ class PeriodTimerAcceptanceTest {
             )
         )
         assertFalse(GitHubUpdateChecker.shouldShowAutomaticPopup(true, "", UpdateCheckResult.Error("Offline")))
+
+        // version.json manifest parsing (raw.githubusercontent.com primary source) & exact versionCode check
+        assertEquals(
+            "https://raw.githubusercontent.com/andysavegames/Periods-Tracker/main/version.json",
+            GitHubUpdateChecker.buildRawVersionJsonUrl("andysavegames/Periods-Tracker")
+        )
+        assertEquals(
+            "andysavegames/Periods-Tracker",
+            GitHubUpdateChecker.normalizeRepoSlug("https://raw.githubusercontent.com/andysavegames/Periods-Tracker/main/version.json")
+        )
+        val manifestJson = """
+            {
+              "versionCode": 15,
+              "versionName": "1.0.15",
+              "tagName": "v1.0.15",
+              "apkFileName": "PeriodTimer-v1.0.15.apk",
+              "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.15/PeriodTimer-v1.0.15.apk",
+              "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.15",
+              "releaseNotes": "In-app downloader with progress bar",
+              "publishedAt": "2026-12-05"
+            }
+        """.trimIndent()
+        val parsedManifest = GitHubUpdateChecker.parseVersionManifestJson(
+            manifestJson,
+            "andysavegames/Periods-Tracker"
+        ).getOrThrow()
+        assertEquals(15, parsedManifest.remoteVersionCode)
+        assertEquals("v1.0.15", parsedManifest.tagName)
+        assertEquals("PeriodTimer-v1.0.15.apk", parsedManifest.apkFileName)
+        assertEquals("version.json", parsedManifest.sourceLabel)
+        assertTrue(GitHubUpdateChecker.isRemoteNewer("1.0.12", 12, parsedManifest.tagName, parsedManifest.remoteVersionCode))
+        assertFalse(GitHubUpdateChecker.isRemoteNewer("1.0.15", 15, parsedManifest.tagName, parsedManifest.remoteVersionCode))
+        assertFalse(GitHubUpdateChecker.isRemoteNewer("1.0.20", 20, parsedManifest.tagName, parsedManifest.remoteVersionCode))
+
+        // In-app APK downloader helpers (HTTPS validation, filename sanitization, byte formatting, progress state)
+        assertTrue(ApkUpdateDownloader.isValidDownloadUrl(parsedManifest.apkDownloadUrl!!))
+        assertFalse(ApkUpdateDownloader.isValidDownloadUrl("http://insecure.example.com/app.apk"))
+        assertFalse(ApkUpdateDownloader.isValidDownloadUrl("javascript:alert(1)"))
+        assertEquals("PeriodTimer-v1.0.15.apk", ApkUpdateDownloader.sanitizeApkFileName("PeriodTimer-v1.0.15.apk", "v1.0.15"))
+        assertEquals("PeriodTimer-v1.0.15.apk", ApkUpdateDownloader.sanitizeApkFileName(null, "v1.0.15"))
+        assertEquals("0 B", ApkUpdateDownloader.formatByteSize(0L))
+        assertEquals("512 KB", ApkUpdateDownloader.formatByteSize(512L * 1024L))
+        assertEquals("12.5 MB", ApkUpdateDownloader.formatByteSize((12.5 * 1024 * 1024).toLong()))
+
+        val dlProgress = UpdateDownloadState.Downloading(
+            tagName = "v1.0.15",
+            fileName = "PeriodTimer-v1.0.15.apk",
+            downloadedBytes = 5L * 1024 * 1024,
+            totalBytes = 20L * 1024 * 1024
+        )
+        assertEquals(25, dlProgress.percent)
+        assertEquals(0.25f, dlProgress.progressFraction!!, 0.001f)
 
         // 2. Spoken Bell Announcements & Chime Styles
         assertEquals(BellChimeStyle.SCHOOL_BELL, BellChimeStyle.fromId("school_bell"))

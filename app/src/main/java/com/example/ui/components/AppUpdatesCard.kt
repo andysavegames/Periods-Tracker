@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -22,24 +21,18 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.domain.GitHubUpdateChecker
+import com.example.domain.GitHubReleaseInfo
 import com.example.domain.UpdateCheckResult
 import com.example.model.DefaultSeedData
 import com.example.ui.theme.BusYellow
@@ -48,24 +41,16 @@ import com.example.ui.theme.NavyHero
 
 @Composable
 fun AppUpdatesCard(
-    savedGithubRepo: String,
     autoCheckUpdates: Boolean,
     ignoredUpdateTag: String,
     isChecking: Boolean,
     updateResult: UpdateCheckResult?,
     onToggleAutoCheck: (Boolean) -> Unit,
     onClearIgnoredTag: () -> Unit,
-    onSaveRepo: (String) -> Unit,
     onCheckForUpdate: (String) -> Unit,
-    onOpenUrl: (String) -> Unit,
+    onDownloadApk: (GitHubReleaseInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var repoDraft by remember(savedGithubRepo) {
-        mutableStateOf(savedGithubRepo.ifBlank { DefaultSeedData.DEFAULT_GITHUB_REPO })
-    }
-    val effectiveRepo = repoDraft.trim().ifBlank { DefaultSeedData.DEFAULT_GITHUB_REPO }
-    val normalizedSlug = GitHubUpdateChecker.normalizeRepoSlug(effectiveRepo)
-        ?: DefaultSeedData.DEFAULT_GITHUB_REPO
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -152,25 +137,8 @@ fun AppUpdatesCard(
             }
         }
 
-        OutlinedTextField(
-            value = repoDraft,
-            onValueChange = {
-                repoDraft = it
-                onSaveRepo(it)
-            },
-            label = { Text("GitHub repository (owner/repo or URL)") },
-            placeholder = { Text(DefaultSeedData.DEFAULT_GITHUB_REPO) },
-            supportingText = {
-                Text("Connected to $normalizedSlug • Checks GitHub Releases.")
-            },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("settings_github_repo_input")
-        )
-
         Button(
-            onClick = { onCheckForUpdate(effectiveRepo) },
+            onClick = { onCheckForUpdate(DefaultSeedData.DEFAULT_GITHUB_REPO) },
             enabled = !isChecking,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
@@ -189,7 +157,7 @@ fun AppUpdatesCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Checking GitHub Releases…", fontWeight = FontWeight.Bold)
+                Text("Checking for updates…", fontWeight = FontWeight.Bold)
             } else {
                 Icon(
                     imageVector = Icons.Default.SystemUpdate,
@@ -200,19 +168,6 @@ fun AppUpdatesCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Check for updates", fontWeight = FontWeight.Bold)
             }
-        }
-
-        OutlinedButton(
-            onClick = { onOpenUrl("https://github.com/$normalizedSlug/releases") },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("settings_open_github_releases_button")
-        ) {
-            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("View all releases on GitHub")
         }
 
         // Result card
@@ -264,41 +219,22 @@ fun AppUpdatesCard(
                             )
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (!rel.apkDownloadUrl.isNullOrBlank()) {
-                                Button(
-                                    onClick = { onOpenUrl(rel.apkDownloadUrl) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BusYellow,
-                                        contentColor = BusYellowDarkInk
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("update_download_apk_button")
-                                ) {
-                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Download APK", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            if (rel.htmlUrl.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = { onOpenUrl(rel.htmlUrl) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("update_open_release_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Release page")
-                                }
+                        if (!rel.apkDownloadUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = { onDownloadApk(rel) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BusYellow,
+                                    contentColor = BusYellowDarkInk
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("update_download_apk_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download APK", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -376,12 +312,12 @@ fun AppUpdatesCard(
 @Composable
 fun UpdateAvailableDialog(
     update: UpdateCheckResult.UpdateAvailable,
-    onDownload: (String) -> Unit,
+    onDownload: (GitHubReleaseInfo) -> Unit,
     onIgnoreVersion: (String) -> Unit,
     onRemindLater: () -> Unit
 ) {
     val rel = update.release
-    val downloadUrl = rel.apkDownloadUrl?.takeIf { it.isNotBlank() } ?: rel.htmlUrl
+    val hasDownloadTarget = !rel.apkDownloadUrl.isNullOrBlank() || rel.htmlUrl.isNotBlank()
 
     AlertDialog(
         onDismissRequest = onRemindLater,
@@ -400,13 +336,14 @@ fun UpdateAvailableDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val buildHint = rel.remoteVersionCode?.let { " (build $it)" }.orEmpty()
                 Text(
-                    text = "You're currently on ${update.currentVersion}. A newer build is ready on GitHub Releases and installs smoothly over your current app without losing any data.",
+                    text = "You're currently on ${update.currentVersion}. Version ${rel.tagName}$buildHint is ready to download and installs smoothly over your current app without losing any data.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 if (rel.publishedAt.isNotBlank()) {
                     Text(
-                        text = "Published: ${rel.publishedAt}",
+                        text = "Published: ${rel.publishedAt}  •  Source: ${rel.sourceLabel}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -429,8 +366,8 @@ fun UpdateAvailableDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onDownload(downloadUrl) },
-                enabled = downloadUrl.isNotBlank(),
+                onClick = { onDownload(rel) },
+                enabled = hasDownloadTarget,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BusYellow,
                     contentColor = BusYellowDarkInk

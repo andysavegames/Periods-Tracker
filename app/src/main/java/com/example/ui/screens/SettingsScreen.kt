@@ -94,6 +94,7 @@ import com.example.data.AutoBackupRecord
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.ComputerLabComparator
+import com.example.domain.GitHubReleaseInfo
 import com.example.domain.LabFreeRule
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
@@ -178,6 +179,7 @@ fun SettingsScreen(
     isCheckingUpdate: Boolean = false,
     updateCheckResult: UpdateCheckResult? = null,
     onCheckForUpdate: (String) -> Unit = {},
+    onDownloadUpdateApk: (GitHubReleaseInfo) -> Unit = {},
     onClearIgnoredUpdateTag: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onPickCustomBellChime: () -> Unit = {},
@@ -906,11 +908,11 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. App Updates (GitHub Releases)
+            // 7. App Updates
             val updatesSummary = when (updateCheckResult) {
-                is UpdateCheckResult.UpdateAvailable -> "New release ${updateCheckResult.release.tagName} available"
+                is UpdateCheckResult.UpdateAvailable -> "New version ${updateCheckResult.release.tagName} available"
                 is UpdateCheckResult.UpToDate -> "Up to date  •  v${BuildConfig.VERSION_NAME}"
-                else -> "v${BuildConfig.VERSION_NAME}  •  Check GitHub Releases"
+                else -> "v${BuildConfig.VERSION_NAME}  •  Check for updates"
             }
             SettingsAccordionSection(
                 title = "App Updates",
@@ -922,7 +924,6 @@ fun SettingsScreen(
                 onToggle = { toggleGroup(SettingsGroup.APP_UPDATES) }
             ) {
                 AppUpdatesCard(
-                    savedGithubRepo = appData.githubRepo,
                     autoCheckUpdates = appData.autoCheckUpdates,
                     ignoredUpdateTag = appData.ignoredUpdateTag,
                     isChecking = isCheckingUpdate,
@@ -931,11 +932,8 @@ fun SettingsScreen(
                         onUpdateSettings { it.copy(autoCheckUpdates = enabled) }
                     },
                     onClearIgnoredTag = onClearIgnoredUpdateTag,
-                    onSaveRepo = { repoInput ->
-                        onUpdateSettings { it.copy(githubRepo = repoInput) }
-                    },
                     onCheckForUpdate = onCheckForUpdate,
-                    onOpenUrl = onOpenExternalUrl
+                    onDownloadApk = onDownloadUpdateApk
                 )
             }
 

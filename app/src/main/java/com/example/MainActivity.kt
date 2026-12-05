@@ -95,7 +95,9 @@ import com.example.domain.ModularBackupArchiver
 import com.example.domain.ScheduleEngine
 import com.example.ui.AppTab
 import com.example.ui.PeriodTimerViewModel
+import com.example.ui.components.ApkDownloadProgressDialog
 import com.example.ui.components.ComputerLabReviewCompareDialog
+import com.example.ui.components.MinimizedDownloadBanner
 import com.example.ui.components.ParsedTimetableReviewDialog
 import com.example.ui.components.PeriodEditSheet
 import com.example.ui.components.SelectiveBackupImportDialog
@@ -181,6 +183,7 @@ private fun PeriodTimerAppShell(
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
     val pendingUpdatePrompt by viewModel.pendingUpdatePrompt.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -426,11 +429,20 @@ private fun PeriodTimerAppShell(
                 )
             },
             bottomBar = {
-                if (!useNavRail) {
-                    SchoolBellBottomBar(
-                        selectedTab = selectedTab,
-                        onSelectTab = viewModel::selectTab
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    MinimizedDownloadBanner(
+                        state = updateDownloadState,
+                        onExpand = viewModel::expandApkDownload,
+                        onOpen = viewModel::openDownloadedApk,
+                        onCancel = viewModel::cancelApkDownload,
+                        modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier
                     )
+                    if (!useNavRail) {
+                        SchoolBellBottomBar(
+                            selectedTab = selectedTab,
+                            onSelectTab = viewModel::selectTab
+                        )
+                    }
                 }
             }
         ) { innerPadding ->
@@ -671,6 +683,13 @@ private fun PeriodTimerAppShell(
                             isCheckingUpdate = isCheckingUpdate,
                             updateCheckResult = updateCheckResult,
                             onCheckForUpdate = viewModel::checkForGitHubUpdate,
+                            onDownloadUpdateApk = { release ->
+                                if (!release.apkDownloadUrl.isNullOrBlank()) {
+                                    viewModel.startApkDownload(release)
+                                } else if (release.htmlUrl.isNotBlank()) {
+                                    openExternalUrlAction(release.htmlUrl)
+                                }
+                            },
                             onClearIgnoredUpdateTag = viewModel::clearIgnoredUpdateVersion,
                             onOpenExternalUrl = openExternalUrlAction,
                             onPickCustomBellChime = {
@@ -780,18 +799,35 @@ private fun PeriodTimerAppShell(
         )
     }
 
-    // Automatic or manual GitHub Releases update popup (Download / Ignore / Later)
+    // Automatic or manual GitHub update popup (Download / Ignore / Later)
     pendingUpdatePrompt?.let { update ->
         UpdateAvailableDialog(
             update = update,
-            onDownload = { url ->
-                viewModel.dismissUpdatePromptForSession()
-                openExternalUrlAction(url)
+            onDownload = { release ->
+                if (!release.apkDownloadUrl.isNullOrBlank()) {
+                    viewModel.startApkDownload(release)
+                } else {
+                    viewModel.dismissUpdatePromptForSession()
+                    if (release.htmlUrl.isNotBlank()) {
+                        openExternalUrlAction(release.htmlUrl)
+                    }
+                }
             },
             onIgnoreVersion = viewModel::ignoreUpdateVersion,
             onRemindLater = viewModel::dismissUpdatePromptForSession
         )
     }
+
+    // In-app APK download progress dialog (Progress bar, Open, Minimize, Cancel)
+    ApkDownloadProgressDialog(
+        state = updateDownloadState,
+        onOpen = viewModel::openDownloadedApk,
+        onMinimize = viewModel::minimizeApkDownload,
+        onCancel = viewModel::cancelApkDownload,
+        onRetry = viewModel::retryApkDownload,
+        onOpenBrowser = openExternalUrlAction,
+        onDismiss = viewModel::dismissUpdateDownload
+    )
 }
 
 @Composable

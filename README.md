@@ -149,7 +149,7 @@ app/src/main/java/com/example/
 The included workflow (`.github/workflows/build-apk.yml`) triggers automatically on every push to `main` (and via manual **Run workflow** dispatch):
 - Restores or initializes a persistent CI signing keystore automatically so package signatures stay identical across releases.
 - Auto-increments `versionCode` (`github.run_number`) and `versionName` (`1.0.<run_number>`).
-- Builds **`PeriodTimer-v1.0.N.apk`**, uploads it as a workflow artifact, and publishes a versioned **GitHub Release** (`v1.0.N`) with auto-generated release notes.
+- Builds **`PeriodTimer-v1.0.N.apk`**, uploads it as a workflow artifact, publishes a versioned **GitHub Release** (`v1.0.N`), and automatically updates root **`version.json`** (`[skip ci]`) so the in-app updater detects new builds immediately without hitting GitHub API rate limits.
 
 ---
 
@@ -186,8 +186,8 @@ Period Timer is designed with **privacy and least-privilege access** in mind —
 | `SCHEDULE_EXACT_ALARM` *(optional)* | Fires bell alerts on the exact minute; gracefully falls back to inexact alarms if denied. |
 | `RECEIVE_BOOT_COMPLETED` | Automatically reschedules upcoming bell alarms and widgets after a device reboot. |
 | `VIBRATE` | Provides haptic bell alerts (including vibrate-only mode). |
-| `INTERNET` *(updates only)* | Used **exclusively** to query the public GitHub Releases API (`andysavegames/Periods-Tracker`) for the optional on-launch update popup (Download / Ignore) or when tapping **Check for updates** in *Settings → App Updates*. Can be turned off anytime; zero analytics, telemetry, or ads. |
-| **Zero-Permission System Pickers** | Uses Android Photo Picker (`PickVisualMedia`), Storage Access Framework (`OpenDocument` / `CreateDocument` / `OpenDocumentTree`), and System Ringtone Picker — **no broad storage or media permissions required**. |
+| `INTERNET` *(updates only)* | Used **exclusively** to check `version.json` on `raw.githubusercontent.com` (with GitHub Releases API fallback) and download the release APK into your Downloads folder with a live in-app progress bar. Can be turned off anytime; zero analytics, telemetry, or ads. |
+| **Zero-Permission System Pickers** | Uses Android Photo Picker (`PickVisualMedia`), Storage Access Framework (`OpenDocument` / `CreateDocument` / `OpenDocumentTree`), `MediaStore.Downloads`, and System Ringtone Picker — **no broad storage, media, or install-package permissions required**. |
 
 ---
 

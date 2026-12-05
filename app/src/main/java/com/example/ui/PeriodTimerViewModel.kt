@@ -17,12 +17,14 @@ import com.example.data.AutoBackupStore
 import com.example.data.NotesDraftStore
 import com.example.data.NotesDraftStoreState
 import com.example.data.TimetableRepository
+import com.example.domain.ApkUpdateDownloader
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeOcrScanner
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.BellNoticeParser
 import com.example.domain.ComputerLabComparator
 import com.example.domain.ComputerLabLiveStatus
+import com.example.domain.GitHubReleaseInfo
 import com.example.domain.GitHubUpdateChecker
 import com.example.domain.LabFreeRule
 import com.example.domain.LiveSchedulePhase
@@ -38,10 +40,13 @@ import com.example.domain.TimetableGridOcrScanner
 import com.example.domain.TimetableGridParseResult
 import com.example.domain.TimetableGridParser
 import com.example.domain.UpdateCheckResult
+import com.example.domain.UpdateDownloadState
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -166,6 +171,11 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _pendingUpdatePrompt = MutableStateFlow<UpdateCheckResult.UpdateAvailable?>(null)
     val pendingUpdatePrompt: StateFlow<UpdateCheckResult.UpdateAvailable?> = _pendingUpdatePrompt.asStateFlow()
+
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
+
+    private var activeApkDownloadJob: Job? = null
 
     private var lastSyncedPhaseKey: String? = null
 
@@ -914,6 +924,158 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             repo.updateData { it.copy(ignoredUpdateTag = "") }
             showMessage("Cleared ignored version.")
+        }
+    }
+
+    fun startApkDownload(release: GitHubReleaseInfo) {
+        _pendingUpdatePrompt.value = null
+        val apkUrl = release.apkDownloadUrl?.trim().orEmpty()
+        val fileName = ApkUpdateDownloader.sanitizeApkFileName(release.apkFileName, release.tagName)
+        val fallbackUrl = release.htmlUrl.ifBlank { apkUrl }
+        if (!ApkUpdateDownloader.isValidDownloadUrl(apkUrl)) {
+            _updateDownloadState.value = UpdateDownloadState.Failed(
+                tagName = release.tagName,
+                fileName = fileName,
+                message = "No direct HTTPS APK link was found for ${release.tagName}. Open the GitHub release page instead.",
+                downloadUrl = apkUrl,
+                fallbackUrl = fallbackUrl,
+                isMinimized = false
+            )
+            return
+        }
+        launchApkDownloadInternal(
+            tagName = release.tagName,
+            fileName = fileName,
+            downloadUrl = apkUrl,
+            fallbackUrl = fallbackUrl
+        )
+    }
+
+    fun retryApkDownload() {
+        val failed = _updateDownloadState.value as? UpdateDownloadState.Failed ?: return
+        launchApkDownloadInternal(
+            tagName = failed.tagName,
+            fileName = failed.fileName,
+            downloadUrl = failed.downloadUrl,
+            fallbackUrl = failed.fallbackUrl
+        )
+    }
+
+    private fun launchApkDownloadInternal(
+        tagName: String,
+        fileName: String,
+        downloadUrl: String,
+        fallbackUrl: String
+    ) {
+        activeApkDownloadJob?.cancel()
+        _updateDownloadState.value = UpdateDownloadState.Downloading(
+            tagName = tagName,
+            fileName = fileName,
+            downloadedBytes = 0L,
+            totalBytes = -1L,
+            isMinimized = false
+        )
+
+        val ctx = getApplication<Application>().applicationContext
+        activeApkDownloadJob = viewModelScope.launch {
+            try {
+                val result = ApkUpdateDownloader.downloadApk(
+                    context = ctx,
+                    downloadUrl = downloadUrl,
+                    fileName = fileName,
+                    onProgress = { downloaded, total ->
+                        val currentMinimized = when (val cur = _updateDownloadState.value) {
+                            is UpdateDownloadState.Downloading -> cur.isMinimized
+                            else -> false
+                        }
+                        _updateDownloadState.value = UpdateDownloadState.Downloading(
+                            tagName = tagName,
+                            fileName = fileName,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                            isMinimized = currentMinimized
+                        )
+                    }
+                )
+                val wasMinimized = when (val cur = _updateDownloadState.value) {
+                    is UpdateDownloadState.Downloading -> cur.isMinimized
+                    else -> false
+                }
+                result.onSuccess { outcome ->
+                    _updateDownloadState.value = UpdateDownloadState.Completed(
+                        tagName = tagName,
+                        fileName = fileName,
+                        totalBytes = outcome.totalBytes,
+                        savedUriString = outcome.savedUriString,
+                        savedToPublicDownloads = outcome.savedToPublicDownloads,
+                        displayLocation = outcome.displayLocation,
+                        fallbackUrl = fallbackUrl,
+                        isMinimized = wasMinimized
+                    )
+                    if (wasMinimized) {
+                        showMessage("Update $tagName downloaded — tap Open to install.")
+                    }
+                }.onFailure { err ->
+                    _updateDownloadState.value = UpdateDownloadState.Failed(
+                        tagName = tagName,
+                        fileName = fileName,
+                        message = err.message ?: "Could not download the APK.",
+                        downloadUrl = downloadUrl,
+                        fallbackUrl = fallbackUrl,
+                        isMinimized = false
+                    )
+                }
+            } catch (_: CancellationException) {
+                // Cancelled intentionally by user
+            }
+        }
+    }
+
+    fun cancelApkDownload() {
+        activeApkDownloadJob?.cancel()
+        activeApkDownloadJob = null
+        val wasDownloading = _updateDownloadState.value is UpdateDownloadState.Downloading
+        _updateDownloadState.value = UpdateDownloadState.Idle
+        if (wasDownloading) {
+            showMessage("Update download cancelled.")
+        }
+    }
+
+    fun minimizeApkDownload() {
+        _updateDownloadState.value = when (val cur = _updateDownloadState.value) {
+            is UpdateDownloadState.Downloading -> cur.copy(isMinimized = true)
+            is UpdateDownloadState.Completed -> cur.copy(isMinimized = true)
+            is UpdateDownloadState.Failed -> cur.copy(isMinimized = true)
+            UpdateDownloadState.Idle -> cur
+        }
+    }
+
+    fun expandApkDownload() {
+        _updateDownloadState.value = when (val cur = _updateDownloadState.value) {
+            is UpdateDownloadState.Downloading -> cur.copy(isMinimized = false)
+            is UpdateDownloadState.Completed -> cur.copy(isMinimized = false)
+            is UpdateDownloadState.Failed -> cur.copy(isMinimized = false)
+            UpdateDownloadState.Idle -> cur
+        }
+    }
+
+    fun dismissUpdateDownload() {
+        if (_updateDownloadState.value !is UpdateDownloadState.Downloading) {
+            _updateDownloadState.value = UpdateDownloadState.Idle
+        }
+    }
+
+    fun openDownloadedApk() {
+        val completed = _updateDownloadState.value as? UpdateDownloadState.Completed ?: return
+        val ctx = getApplication<Application>().applicationContext
+        ApkUpdateDownloader.openDownloadedApkLocation(
+            context = ctx,
+            savedToPublicDownloads = completed.savedToPublicDownloads,
+            fallbackUrl = completed.fallbackUrl
+        ).onSuccess { msg ->
+            showMessage(msg)
+        }.onFailure { err ->
+            showMessage(err.message ?: "Could not open downloaded APK.")
         }
     }
 

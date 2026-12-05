@@ -3,6 +3,8 @@ name: Build & Release APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'version.json'
   workflow_dispatch:
 
 permissions:
@@ -113,4 +115,40 @@ jobs:
               --title "Period Timer ${RELEASE_TAG}" \
               --generate-notes \
               --latest
+          fi
+
+      - name: Auto-update version.json manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr -d '\r\n')
+          PUBLISHED_DATE=$(date -u +"%Y-%m-%d")
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${APK_NAME}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+
+          python3 - "${VERSION_CODE}" "${VERSION_NAME}" "${RELEASE_TAG}" "${APK_NAME}" "${APK_URL}" "${RELEASE_URL}" "${COMMIT_MSG}" "${PUBLISHED_DATE}" <<'PY'
+          import json, sys
+          data = {
+              "versionCode": int(sys.argv[1]),
+              "versionName": sys.argv[2],
+              "tagName": sys.argv[3],
+              "apkFileName": sys.argv[4],
+              "apkUrl": sys.argv[5],
+              "releaseUrl": sys.argv[6],
+              "releaseNotes": sys.argv[7],
+              "publishedAt": sys.argv[8],
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update version.json for ${RELEASE_TAG} [skip ci]"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
           fi
