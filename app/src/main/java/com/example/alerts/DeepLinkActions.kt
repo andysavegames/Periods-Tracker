@@ -7,6 +7,7 @@ object DeepLinkActions {
     const val ACTION_OPEN_NOTE_CURRENT = "open_note_current"
     const val ACTION_EXPAND_UPDATE_DOWNLOAD = "expand_update_download"
     const val ACTION_CANCEL_UPDATE_DOWNLOAD = "cancel_update_download"
+    const val ACTION_INSTALL_UPDATE_APK = "install_update_apk"
 
     const val BROADCAST_TOGGLE_MUTE_TODAY = "com.example.periodtimer.TOGGLE_MUTE_TODAY"
     const val BROADCAST_PERIOD_ALARM = "com.example.periodtimer.PERIOD_ALARM"

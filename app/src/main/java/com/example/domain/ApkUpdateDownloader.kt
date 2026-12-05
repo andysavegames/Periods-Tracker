@@ -1,19 +1,15 @@
 package com.example.domain
 
-import android.app.DownloadManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -47,8 +43,7 @@ sealed interface UpdateDownloadState {
         val tagName: String,
         val fileName: String,
         val totalBytes: Long,
-        val savedUriString: String?,
-        val savedToPublicDownloads: Boolean,
+        val apkFilePath: String,
         val displayLocation: String,
         val fallbackUrl: String,
         val isMinimized: Boolean = false
@@ -65,16 +60,22 @@ sealed interface UpdateDownloadState {
 }
 
 data class ApkDownloadOutcome(
-    val savedUriString: String?,
-    val savedToPublicDownloads: Boolean,
+    val apkFilePath: String,
     val displayLocation: String,
     val totalBytes: Long
 )
 
+sealed interface ApkInstallLaunchResult {
+    data object Launched : ApkInstallLaunchResult
+    data object NeedsUnknownSourcesPermission : ApkInstallLaunchResult
+    data class Failed(val message: String) : ApkInstallLaunchResult
+}
+
 /**
- * Streams a GitHub Release APK directly into the device's Downloads folder (zero storage
- * permissions via MediaStore.Downloads on Android 10+, or app-scoped Downloads on Android 8–9),
- * reporting live progress and supporting instant cooperative cancellation.
+ * Streams a GitHub Release APK directly into an app-private FileProvider-backed `updates/`
+ * cache directory, reporting live progress, supporting instant cancellation, and handing off
+ * directly to Android's native Package Installer (prompting for "Install unknown apps"
+ * permission when needed).
  */
 object ApkUpdateDownloader {
 
@@ -82,6 +83,7 @@ object ApkUpdateDownloader {
     private const val BUFFER_SIZE = 8 * 1024
     private const val PROGRESS_EMIT_INTERVAL_MS = 100L
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+    private const val UPDATES_DIR_NAME = "updates"
 
     /**
      * Validates that the download URL uses HTTPS and points to a safe non-blank host.
@@ -96,7 +98,7 @@ object ApkUpdateDownloader {
     }
 
     /**
-     * Sanitizes a release APK file name so it is always safe for MediaStore / filesystem storage.
+     * Sanitizes a release APK file name so it is always safe for filesystem storage.
      */
     fun sanitizeApkFileName(rawName: String?, fallbackTag: String): String {
         val base = rawName?.trim().orEmpty().ifBlank {
@@ -120,8 +122,29 @@ object ApkUpdateDownloader {
     }
 
     /**
-     * Downloads an APK over HTTPS on Dispatchers.IO while emitting progress callbacks.
-     * Cleans up any partially written MediaStore entry or file if cancelled or if an error occurs.
+     * Returns true if the user has already allowed Period Timer to install APKs via
+     * Android's "Install unknown apps" setting.
+     */
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return runCatching {
+            context.packageManager.canRequestPackageInstalls()
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Builds the system settings Intent for enabling "Allow from this source" for Period Timer.
+     */
+    fun createUnknownAppSourcesSettingsIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        )
+    }
+
+    /**
+     * Downloads an APK over HTTPS on Dispatchers.IO into `cacheDir/updates/` (exposed cleanly
+     * via FileProvider) while emitting live progress callbacks. Deletes any incomplete file if
+     * cancelled or if an error occurs.
      */
     suspend fun downloadApk(
         context: Context,
@@ -136,9 +159,16 @@ object ApkUpdateDownloader {
         }
 
         val safeName = sanitizeApkFileName(fileName, "update")
+        val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
+        // Clean out older cached APKs so storage never grows across releases
+        updatesDir.listFiles()?.forEach { existing ->
+            if (existing.isFile && existing.name.endsWith(".apk", ignoreCase = true)) {
+                runCatching { existing.delete() }
+            }
+        }
+
+        val targetFile = File(updatesDir, safeName)
         var connection: HttpURLConnection? = null
-        var mediaStoreUri: Uri? = null
-        var legacyFile: File? = null
         var completedCleanly = false
 
         try {
@@ -153,46 +183,11 @@ object ApkUpdateDownloader {
             val totalBytes = connection.contentLengthLong.takeIf { it > 0L } ?: -1L
             onProgress(0L, totalBytes)
 
-            val outputStream: OutputStream
-            val savedToPublicDownloads: Boolean
-            val displayLocation: String
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                    put(MediaStore.Downloads.MIME_TYPE, APK_MIME_TYPE)
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return@withContext Result.failure(
-                        IllegalStateException("Could not create file in Downloads folder.")
-                    )
-                mediaStoreUri = uri
-                outputStream = resolver.openOutputStream(uri)
-                    ?: return@withContext Result.failure(
-                        IllegalStateException("Could not open Downloads output stream.")
-                    )
-                savedToPublicDownloads = true
-                displayLocation = "Downloads/$safeName"
-            } else {
-                val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                    ?: File(context.cacheDir, "exports").apply { mkdirs() }
-                if (!dir.exists()) dir.mkdirs()
-                val outFile = File(dir, safeName)
-                if (outFile.exists()) outFile.delete()
-                legacyFile = outFile
-                outputStream = FileOutputStream(outFile)
-                savedToPublicDownloads = false
-                displayLocation = "App Downloads/$safeName"
-            }
-
             var downloaded = 0L
             var lastEmitTime = 0L
 
             connection.inputStream.use { input ->
-                outputStream.use { out ->
+                FileOutputStream(targetFile).use { out ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     while (true) {
                         coroutineContext.ensureActive()
@@ -212,11 +207,10 @@ object ApkUpdateDownloader {
 
             coroutineContext.ensureActive()
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaStoreUri != null) {
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.Downloads.IS_PENDING, 0)
-                }
-                context.contentResolver.update(mediaStoreUri, doneValues, null, null)
+            if (!targetFile.exists() || targetFile.length() <= 0L) {
+                return@withContext Result.failure(
+                    IllegalStateException("Downloaded APK file was empty.")
+                )
             }
 
             val finalTotal = if (totalBytes > 0L) totalBytes else downloaded
@@ -225,9 +219,8 @@ object ApkUpdateDownloader {
 
             Result.success(
                 ApkDownloadOutcome(
-                    savedUriString = mediaStoreUri?.toString() ?: legacyFile?.toURI()?.toString(),
-                    savedToPublicDownloads = savedToPublicDownloads,
-                    displayLocation = displayLocation,
+                    apkFilePath = targetFile.absolutePath,
+                    displayLocation = "Ready for direct install",
                     totalBytes = downloaded
                 )
             )
@@ -239,52 +232,45 @@ object ApkUpdateDownloader {
         } finally {
             connection?.disconnect()
             if (!completedCleanly) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaStoreUri != null) {
-                    runCatching { context.contentResolver.delete(mediaStoreUri, null, null) }
-                }
-                legacyFile?.let { file ->
-                    runCatching { if (file.exists()) file.delete() }
-                }
+                runCatching { if (targetFile.exists()) targetFile.delete() }
             }
         }
     }
 
     /**
-     * Opens the device's system Downloads viewer (zero restricted permissions) so the user can
-     * tap the downloaded APK to install cleanly, falling back to the browser URL on older devices.
+     * Launches Android's native Package Installer directly for the downloaded APK file.
+     * Returns [ApkInstallLaunchResult.NeedsUnknownSourcesPermission] if the user first needs
+     * to grant "Install unknown apps" permission for Period Timer.
      */
-    fun openDownloadedApkLocation(
+    fun launchApkInstaller(
         context: Context,
-        savedToPublicDownloads: Boolean,
-        fallbackUrl: String
-    ): Result<String> {
-        if (savedToPublicDownloads) {
-            val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val openedDownloads = runCatching {
-                context.startActivity(downloadsIntent)
-            }.isSuccess
-            if (openedDownloads) {
-                return Result.success("Opened Downloads folder — tap the APK to install.")
-            }
+        apkFilePath: String
+    ): ApkInstallLaunchResult {
+        val apkFile = File(apkFilePath)
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return ApkInstallLaunchResult.Failed("Downloaded APK file could not be found. Please download again.")
         }
 
-        if (isValidDownloadUrl(fallbackUrl)) {
-            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val openedBrowser = runCatching {
-                context.startActivity(browserIntent)
-            }.isSuccess
-            if (openedBrowser) {
-                return Result.success("Opened download link in browser.")
-            }
+        if (!canRequestPackageInstalls(context)) {
+            return ApkInstallLaunchResult.NeedsUnknownSourcesPermission
         }
 
-        return Result.failure(
-            IllegalStateException("Could not open Downloads folder or browser on this device.")
-        )
+        return runCatching {
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, APK_MIME_TYPE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            ApkInstallLaunchResult.Launched
+        }.getOrElse { err ->
+            ApkInstallLaunchResult.Failed("Could not open Android installer: ${err.message}")
+        }
     }
 
     private fun openFollowingRedirects(initialUrl: String): HttpURLConnection {

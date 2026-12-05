@@ -90,6 +90,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.alerts.AlertScheduler
 import com.example.alerts.DeepLinkActions
 import com.example.alerts.NotificationHelper
+import com.example.domain.ApkUpdateDownloader
 import com.example.domain.LabFreeRule
 import com.example.domain.ModularBackupArchiver
 import com.example.domain.ScheduleEngine
@@ -184,6 +185,7 @@ private fun PeriodTimerAppShell(
     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
     val pendingUpdatePrompt by viewModel.pendingUpdatePrompt.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
+    val needsInstallUnknownApps by viewModel.needsInstallUnknownAppsPermission.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -304,6 +306,25 @@ private fun PeriodTimerAppShell(
             context.startActivity(intent)
         }.onFailure { err ->
             viewModel.showMessage("Could not open browser: ${err.message}")
+        }
+    }
+
+    val unknownAppSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onUnknownAppSourcesSettingsReturned()
+    }
+
+    LaunchedEffect(needsInstallUnknownApps) {
+        if (needsInstallUnknownApps) {
+            viewModel.consumeInstallUnknownAppsRequest()
+            runCatching {
+                unknownAppSourcesLauncher.launch(
+                    ApkUpdateDownloader.createUnknownAppSourcesSettingsIntent(context)
+                )
+            }.onFailure { err ->
+                viewModel.showMessage("Open Settings -> Install unknown apps -> Period Timer (${err.message})")
+            }
         }
     }
 
@@ -433,7 +454,7 @@ private fun PeriodTimerAppShell(
                     MinimizedDownloadBanner(
                         state = updateDownloadState,
                         onExpand = viewModel::expandApkDownload,
-                        onOpen = viewModel::openDownloadedApk,
+                        onInstall = viewModel::installDownloadedApk,
                         onCancel = viewModel::cancelApkDownload,
                         modifier = if (useNavRail) Modifier.navigationBarsPadding() else Modifier
                     )
@@ -818,10 +839,10 @@ private fun PeriodTimerAppShell(
         )
     }
 
-    // In-app APK download progress dialog (Progress bar, Open, Minimize, Cancel)
+    // In-app APK download progress dialog (Progress bar, Install, Minimize, Cancel)
     ApkDownloadProgressDialog(
         state = updateDownloadState,
-        onOpen = viewModel::openDownloadedApk,
+        onInstall = viewModel::installDownloadedApk,
         onMinimize = viewModel::minimizeApkDownload,
         onCancel = viewModel::cancelApkDownload,
         onRetry = viewModel::retryApkDownload,

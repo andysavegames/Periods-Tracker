@@ -10,8 +10,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Vibration for bell alerts -->
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Optional on-demand GitHub Releases check for newer app versions -->
+    <!-- Optional GitHub version.json check and in-app APK update download -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Allow direct handoff of downloaded update APKs to Android's Package Installer -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="true"

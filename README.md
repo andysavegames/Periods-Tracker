@@ -186,8 +186,9 @@ Period Timer is designed with **privacy and least-privilege access** in mind —
 | `SCHEDULE_EXACT_ALARM` *(optional)* | Fires bell alerts on the exact minute; gracefully falls back to inexact alarms if denied. |
 | `RECEIVE_BOOT_COMPLETED` | Automatically reschedules upcoming bell alarms and widgets after a device reboot. |
 | `VIBRATE` | Provides haptic bell alerts (including vibrate-only mode). |
-| `INTERNET` *(updates only)* | Used **exclusively** to check `version.json` on `raw.githubusercontent.com` (with GitHub Releases API fallback) and download the release APK into your Downloads folder with a live in-app progress bar. Can be turned off anytime; zero analytics, telemetry, or ads. |
-| **Zero-Permission System Pickers** | Uses Android Photo Picker (`PickVisualMedia`), Storage Access Framework (`OpenDocument` / `CreateDocument` / `OpenDocumentTree`), `MediaStore.Downloads`, and System Ringtone Picker — **no broad storage, media, or install-package permissions required**. |
+| `INTERNET` *(updates only)* | Used **exclusively** to check `version.json` on `raw.githubusercontent.com` (with GitHub Releases API fallback) and download the release APK in-app with a live progress bar. Can be turned off anytime; zero analytics, telemetry, or ads. |
+| `REQUEST_INSTALL_PACKAGES` *(sideload updates)* | Lets Period Timer hand off a newly downloaded update APK directly to Android's native Package Installer after your confirmation, without opening a file manager. |
+| **Zero-Permission System Pickers** | Uses Android Photo Picker (`PickVisualMedia`), Storage Access Framework (`OpenDocument` / `CreateDocument` / `OpenDocumentTree`), and System Ringtone Picker — **no broad storage or media permissions required**. |
 
 ---
 

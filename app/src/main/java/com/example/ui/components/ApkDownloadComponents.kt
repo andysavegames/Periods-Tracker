@@ -22,7 +22,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -53,12 +53,12 @@ import com.example.ui.theme.NavyHero
 
 /**
  * Full-detail in-app APK download modal showing a live progress bar, transfer size counter,
- * and explicit Open, Minimize, and Cancel actions.
+ * and direct Install, Minimize, and Cancel actions.
  */
 @Composable
 fun ApkDownloadProgressDialog(
     state: UpdateDownloadState,
-    onOpen: () -> Unit,
+    onInstall: () -> Unit,
     onMinimize: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
@@ -147,7 +147,7 @@ fun ApkDownloadProgressDialog(
                         }
 
                         Text(
-                            text = "Saving to your Downloads folder. You can minimize this window and keep using Period Timer while it finishes.",
+                            text = "You can minimize this window and keep using Period Timer — Install will activate automatically once download completes.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -155,18 +155,18 @@ fun ApkDownloadProgressDialog(
                 },
                 confirmButton = {
                     Button(
-                        onClick = onOpen,
+                        onClick = onInstall,
                         enabled = false,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BusYellow,
                             contentColor = BusYellowDarkInk
                         ),
-                        modifier = Modifier.testTag("apk_download_open_button")
+                        modifier = Modifier.testTag("apk_download_install_button")
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open", fontWeight = FontWeight.Bold)
+                        Text("Install", fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
@@ -236,7 +236,7 @@ fun ApkDownloadProgressDialog(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                                 Text(
-                                    text = "Saved to ${state.displayLocation}",
+                                    text = state.displayLocation,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
@@ -244,7 +244,7 @@ fun ApkDownloadProgressDialog(
                         }
 
                         Text(
-                            text = "Tap Open to view the downloaded APK in your Downloads folder and tap it to update smoothly without losing your timetable or notes.",
+                            text = "Tap Install to update Period Timer directly without opening your file manager. Your timetable, bell timings, and notes stay untouched.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -252,17 +252,17 @@ fun ApkDownloadProgressDialog(
                 },
                 confirmButton = {
                     Button(
-                        onClick = onOpen,
+                        onClick = onInstall,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BusYellow,
                             contentColor = BusYellowDarkInk
                         ),
-                        modifier = Modifier.testTag("apk_download_open_button")
+                        modifier = Modifier.testTag("apk_download_install_button")
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open", fontWeight = FontWeight.Bold)
+                        Text("Install", fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
@@ -364,7 +364,7 @@ fun ApkDownloadProgressDialog(
 fun MinimizedDownloadBanner(
     state: UpdateDownloadState,
     onExpand: () -> Unit,
-    onOpen: () -> Unit,
+    onInstall: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -479,21 +479,21 @@ fun MinimizedDownloadBanner(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Saved to Downloads",
+                                    text = "Tap Install to update directly",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White.copy(alpha = 0.75f)
                                 )
                             }
                             Button(
-                                onClick = onOpen,
+                                onClick = onInstall,
                                 shape = RoundedCornerShape(8.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = BusYellow,
                                     contentColor = BusYellowDarkInk
                                 ),
-                                modifier = Modifier.testTag("minimized_download_open_button")
+                                modifier = Modifier.testTag("minimized_download_install_button")
                             ) {
-                                Text("Open", fontWeight = FontWeight.Bold)
+                                Text("Install", fontWeight = FontWeight.Bold)
                             }
                             IconButton(
                                 onClick = onCancel,

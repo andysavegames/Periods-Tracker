@@ -18,6 +18,7 @@ import com.example.data.AutoBackupStore
 import com.example.data.NotesDraftStore
 import com.example.data.NotesDraftStoreState
 import com.example.data.TimetableRepository
+import com.example.domain.ApkInstallLaunchResult
 import com.example.domain.ApkUpdateDownloader
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeOcrScanner
@@ -176,6 +177,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
     val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
 
+    private val _needsInstallUnknownAppsPermission = MutableStateFlow(false)
+    val needsInstallUnknownAppsPermission: StateFlow<Boolean> = _needsInstallUnknownAppsPermission.asStateFlow()
+
     private var activeApkDownloadJob: Job? = null
     private var lastDownloadNotifUpdateMs: Long = 0L
 
@@ -315,6 +319,10 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
             DeepLinkActions.ACTION_CANCEL_UPDATE_DOWNLOAD -> {
                 cancelApkDownload()
+            }
+            DeepLinkActions.ACTION_INSTALL_UPDATE_APK -> {
+                expandApkDownload()
+                installDownloadedApk()
             }
         }
     }
@@ -1025,8 +1033,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         tagName = tagName,
                         fileName = fileName,
                         totalBytes = outcome.totalBytes,
-                        savedUriString = outcome.savedUriString,
-                        savedToPublicDownloads = outcome.savedToPublicDownloads,
+                        apkFilePath = outcome.apkFilePath,
                         displayLocation = outcome.displayLocation,
                         fallbackUrl = fallbackUrl,
                         isMinimized = wasMinimized
@@ -1035,10 +1042,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         NotificationHelper.showUpdateDownloadCompleted(
                             context = ctx,
                             tagName = tagName,
-                            fileName = fileName,
-                            savedToPublicDownloads = outcome.savedToPublicDownloads
+                            fileName = fileName
                         )
-                        showMessage("Update $tagName downloaded — tap Open to install.")
+                        showMessage("Update $tagName ready — tap Install to update directly.")
                     } else {
                         NotificationHelper.cancelUpdateDownloadNotification(ctx)
                     }
@@ -1095,8 +1101,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 NotificationHelper.showUpdateDownloadCompleted(
                     context = ctx,
                     tagName = next.tagName,
-                    fileName = next.fileName,
-                    savedToPublicDownloads = next.savedToPublicDownloads
+                    fileName = next.fileName
                 )
             }
             else -> NotificationHelper.cancelUpdateDownloadNotification(ctx)
@@ -1123,18 +1128,35 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openDownloadedApk() {
+    fun consumeInstallUnknownAppsRequest() {
+        _needsInstallUnknownAppsPermission.value = false
+    }
+
+    fun installDownloadedApk() {
         val completed = _updateDownloadState.value as? UpdateDownloadState.Completed ?: return
         val ctx = getApplication<Application>().applicationContext
-        NotificationHelper.cancelUpdateDownloadNotification(ctx)
-        ApkUpdateDownloader.openDownloadedApkLocation(
-            context = ctx,
-            savedToPublicDownloads = completed.savedToPublicDownloads,
-            fallbackUrl = completed.fallbackUrl
-        ).onSuccess { msg ->
-            showMessage(msg)
-        }.onFailure { err ->
-            showMessage(err.message ?: "Could not open downloaded APK.")
+        when (val outcome = ApkUpdateDownloader.launchApkInstaller(ctx, completed.apkFilePath)) {
+            ApkInstallLaunchResult.Launched -> {
+                NotificationHelper.cancelUpdateDownloadNotification(ctx)
+            }
+            ApkInstallLaunchResult.NeedsUnknownSourcesPermission -> {
+                _needsInstallUnknownAppsPermission.value = true
+                showMessage("Enable \"Allow from this source\" for Period Timer to install directly.")
+            }
+            is ApkInstallLaunchResult.Failed -> {
+                showMessage(outcome.message)
+            }
+        }
+    }
+
+    fun onUnknownAppSourcesSettingsReturned() {
+        val ctx = getApplication<Application>().applicationContext
+        if (ApkUpdateDownloader.canRequestPackageInstalls(ctx)) {
+            if (_updateDownloadState.value is UpdateDownloadState.Completed) {
+                installDownloadedApk()
+            }
+        } else {
+            showMessage("Install permission not granted yet — tap Install anytime to enable it.")
         }
     }
 

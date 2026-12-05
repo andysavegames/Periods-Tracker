@@ -1,7 +1,6 @@
 package com.example.alerts
 
 import android.Manifest
-import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -427,13 +426,13 @@ object NotificationHelper {
     }
 
     /**
-     * Replaces the minimized progress notification with a completed "Update ready" notification.
+     * Replaces the minimized progress notification with a completed "Update ready" notification
+     * featuring a direct Install action.
      */
     fun showUpdateDownloadCompleted(
         context: Context,
         tagName: String,
-        fileName: String,
-        savedToPublicDownloads: Boolean
+        fileName: String
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -449,31 +448,29 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val openPending = if (savedToPublicDownloads) {
-            val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            PendingIntent.getActivity(
-                context,
-                5104,
-                downloadsIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else {
-            expandPending
+        val installIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(DeepLinkActions.EXTRA_NAV_ACTION, DeepLinkActions.ACTION_INSTALL_UPDATE_APK)
         }
+        val installPending = PendingIntent.getActivity(
+            context,
+            5104,
+            installIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_DOWNLOAD)
             .setSmallIcon(R.drawable.ic_bell_notification)
             .setContentTitle("Period Timer $tagName ready to install")
-            .setContentText("Saved $fileName to Downloads — tap Open to install.")
+            .setContentText("$fileName downloaded — tap Install to update directly.")
             .setOngoing(false)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setContentIntent(expandPending)
-            .addAction(0, "Open", openPending)
+            .setContentIntent(installPending)
+            .addAction(0, "Install", installPending)
+            .addAction(0, "View", expandPending)
             .build()
 
         NotificationManagerCompat.from(context).notify(UPDATE_DOWNLOAD_NOTIFICATION_ID, notification)
