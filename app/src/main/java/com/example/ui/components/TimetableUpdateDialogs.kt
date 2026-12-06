@@ -22,14 +22,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -168,6 +175,30 @@ fun ParsedTimetableReviewDialog(
 
     var editingCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var applyDetectedTitle by remember(result) { mutableStateOf(false) }
+    var shiftStartCol by remember(result) { mutableIntStateOf(0) }
+    var showRawOcr by remember(result) { mutableStateOf(false) }
+
+    fun shiftGridColumns(direction: Int, startCol: Int, onlyDay: Int? = null) {
+        val daysToUpdate = if (onlyDay != null) listOf(onlyDay) else (1..6).toList()
+        for (dayNum in daysToUpdate) {
+            val row = editableGrid[dayNum].orEmpty().toMutableList().apply {
+                while (size < 8) add("")
+            }
+            val updated = row.toMutableList()
+            if (direction < 0) {
+                for (c in startCol until 7) {
+                    updated[c] = row[c + 1]
+                }
+                updated[7] = ""
+            } else {
+                for (c in 7 downTo (startCol + 1)) {
+                    updated[c] = row[c - 1]
+                }
+                updated[startCol] = ""
+            }
+            editableGrid[dayNum] = updated
+        }
+    }
 
     val totalClasses = (1..6).sumOf { dayNum ->
         editableGrid[dayNum].orEmpty().count { it.isNotBlank() }
@@ -261,6 +292,93 @@ fun ParsedTimetableReviewDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
+                            }
+                        }
+                    }
+
+                    // Quick Column Shift helper for instant fix if a break column drifted on a blurry photo
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Quick column shift",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                TextButton(
+                                    onClick = {
+                                        for (dayNum in 1..6) {
+                                            val src = result.grid[dayNum.toString()].orEmpty()
+                                            editableGrid[dayNum] = List(8) { idx -> src.getOrNull(idx)?.trim().orEmpty() }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("preview_shift_reset_button")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(0 to "All (I–VIII)", 2 to "From III", 4 to "From V").forEach { (colIdx, label) ->
+                                    FilterChip(
+                                        selected = shiftStartCol == colIdx,
+                                        onClick = { shiftStartCol = colIdx },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("preview_shift_scope_$colIdx")
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { shiftGridColumns(direction = -1, startCol = shiftStartCol) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("preview_shift_left_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text("Shift left", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = { shiftGridColumns(direction = 1, startCol = shiftStartCol) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("preview_shift_right_button")
+                                ) {
+                                    Text("Shift right", style = MaterialTheme.typography.labelMedium)
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -455,6 +573,51 @@ fun ParsedTimetableReviewDialog(
                         }
                     }
 
+                    // Expandable Raw OCR Text viewer for diagnosing blurry photos
+                    if (result.rawOcrLines.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showRawOcr = !showRawOcr }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("preview_timetable_raw_ocr_toggle"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "View detected OCR text (${result.rawOcrLines.size} lines)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = if (showRawOcr) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (showRawOcr) "Hide detected OCR text" else "Show detected OCR text",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (showRawOcr) {
+                                    HorizontalDivider()
+                                    Text(
+                                        text = result.rawOcrLines.joinToString("\n"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp)
+                                            .testTag("preview_timetable_raw_ocr_text")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Text(
                         text = "Replaces Mon–Sat weekly period slots only. Your class notes, bell timings, and holidays stay untouched.",
                         style = MaterialTheme.typography.bodySmall,
@@ -534,6 +697,35 @@ fun ParsedTimetableReviewDialog(
                             .fillMaxWidth()
                             .testTag("preview_cell_edit_input")
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                shiftGridColumns(direction = -1, startCol = pIdx, onlyDay = dayNum)
+                                editingCell = null
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Row ← from $roman", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                shiftGridColumns(direction = 1, startCol = pIdx, onlyDay = dayNum)
+                                editingCell = null
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Row → from $roman", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             },
             confirmButton = {

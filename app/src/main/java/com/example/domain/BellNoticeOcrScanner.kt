@@ -10,7 +10,8 @@ import kotlin.coroutines.resume
 
 /**
  * 100% offline on-device OCR scanner powered by bundled ML Kit Text Recognition.
- * Extracts text lines with bounding boxes so tabular school bell notices keep row alignment.
+ * Extracts text lines with full 2D bounding boxes (left, top, right, bottom) so tabular
+ * school bell notices preserve row/column separation and auto-orient rotated photos.
  */
 object BellNoticeOcrScanner {
 
@@ -39,16 +40,19 @@ object BellNoticeOcrScanner {
                                             text = line.text,
                                             left = box.left,
                                             top = box.top,
-                                            bottom = box.bottom
+                                            bottom = box.bottom,
+                                            right = box.right
                                         )
                                     )
                                 } else {
+                                    val fallbackTop = collected.size * 20
                                     collected.add(
                                         OcrTextPiece(
                                             text = line.text,
                                             left = 0,
-                                            top = collected.size * 20,
-                                            bottom = collected.size * 20 + 18
+                                            top = fallbackTop,
+                                            bottom = fallbackTop + 18,
+                                            right = (line.text.length * 8).coerceAtLeast(10)
                                         )
                                     )
                                 }

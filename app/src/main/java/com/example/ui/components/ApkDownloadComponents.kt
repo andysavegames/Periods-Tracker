@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -154,39 +155,57 @@ fun ApkDownloadProgressDialog(
                     }
                 },
                 confirmButton = {
-                    Button(
-                        onClick = onInstall,
-                        enabled = false,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BusYellow,
-                            contentColor = BusYellowDarkInk
-                        ),
-                        modifier = Modifier.testTag("apk_download_install_button")
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Install", fontWeight = FontWeight.Bold)
+                        Button(
+                            onClick = onInstall,
+                            enabled = false,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BusYellow,
+                                contentColor = BusYellowDarkInk
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("apk_download_install_button")
+                        ) {
+                            Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Install", fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancel,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("apk_download_cancel_button")
+                            ) {
+                                Text("Cancel", color = MaterialTheme.colorScheme.error)
+                            }
+                            OutlinedButton(
+                                onClick = onMinimize,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("apk_download_minimize_button")
+                            ) {
+                                Icon(Icons.Default.Minimize, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Minimize")
+                            }
+                        }
                     }
                 },
-                dismissButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = onCancel,
-                            modifier = Modifier.testTag("apk_download_cancel_button")
-                        ) {
-                            Text("Cancel", color = MaterialTheme.colorScheme.error)
-                        }
-                        TextButton(
-                            onClick = onMinimize,
-                            modifier = Modifier.testTag("apk_download_minimize_button")
-                        ) {
-                            Icon(Icons.Default.Minimize, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Minimize")
-                        }
-                    }
-                }
+                dismissButton = null
             )
         }
 
@@ -251,36 +270,54 @@ fun ApkDownloadProgressDialog(
                     }
                 },
                 confirmButton = {
-                    Button(
-                        onClick = onInstall,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BusYellow,
-                            contentColor = BusYellowDarkInk
-                        ),
-                        modifier = Modifier.testTag("apk_download_install_button")
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Install", fontWeight = FontWeight.Bold)
+                        Button(
+                            onClick = onInstall,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BusYellow,
+                                contentColor = BusYellowDarkInk
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("apk_download_install_button")
+                        ) {
+                            Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Install", fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("apk_download_cancel_button")
+                            ) {
+                                Text("Close")
+                            }
+                            OutlinedButton(
+                                onClick = onMinimize,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("apk_download_minimize_button")
+                            ) {
+                                Text("Minimize")
+                            }
+                        }
                     }
                 },
-                dismissButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("apk_download_cancel_button")
-                        ) {
-                            Text("Close")
-                        }
-                        TextButton(
-                            onClick = onMinimize,
-                            modifier = Modifier.testTag("apk_download_minimize_button")
-                        ) {
-                            Text("Minimize")
-                        }
-                    }
-                }
+                dismissButton = null
             )
         }
 
@@ -327,30 +364,41 @@ fun ApkDownloadProgressDialog(
                     }
                 },
                 confirmButton = {
-                    if (ApkUpdateDownloader.isValidDownloadUrl(state.downloadUrl)) {
-                        Button(
-                            onClick = onRetry,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BusYellow,
-                                contentColor = BusYellowDarkInk
-                            ),
-                            modifier = Modifier.testTag("apk_download_retry_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("apk_download_cancel_button")
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Retry", fontWeight = FontWeight.Bold)
+                            Text("Close")
+                        }
+                        if (ApkUpdateDownloader.isValidDownloadUrl(state.downloadUrl)) {
+                            Button(
+                                onClick = onRetry,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BusYellow,
+                                    contentColor = BusYellowDarkInk
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("apk_download_retry_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 },
-                dismissButton = {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("apk_download_cancel_button")
-                    ) {
-                        Text("Close")
-                    }
-                }
+                dismissButton = null
             )
         }
     }

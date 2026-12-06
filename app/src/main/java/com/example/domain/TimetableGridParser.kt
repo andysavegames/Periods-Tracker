@@ -22,12 +22,14 @@ data class TimetableGridParseResult(
     val detectedClassCount: Int = 0,
     val detectedHeaderTitle: String? = null,
     val warnings: List<String> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val rawOcrLines: List<String> = emptyList()
 )
 
 /**
- * Pure Kotlin parser for printed school weekly timetable grids (MONDAY–SATURDAY x Periods I–VIII,
- * optionally with a vertical LUNCH / RECESS column between IV and V) and pasted timetable text.
+ * Pure Kotlin parser for printed school weekly timetable grids (MONDAY–SATURDAY x Periods I–VIII),
+ * supporting 0, 1, or 2+ break columns at any position (e.g., Food Break after Period II and
+ * Lunch / Recess Break after Period IV) as well as pasted timetable text.
  *
  * Handles both upright landscape photos and sideways +-90° / 180° rotated photos automatically
  * via 4-way canonical orientation scoring on 2D OCR bounding boxes.
@@ -44,14 +46,22 @@ object TimetableGridParser {
     )
 
     private val ROMAN_HEADER_MAP = mapOf(
-        "I" to 0, "1" to 0, "L" to 0, "|" to 0, "PI" to 0, "P1" to 0,
-        "II" to 1, "2" to 1, "LL" to 1, "11" to 1, "PII" to 1, "P2" to 1,
-        "III" to 2, "3" to 2, "LLL" to 2, "111" to 2, "PIII" to 2, "P3" to 2,
-        "IV" to 3, "4" to 3, "1V" to 3, "LV" to 3, "PIV" to 3, "P4" to 3,
-        "V" to 4, "5" to 4, "PV" to 4, "P5" to 4,
-        "VI" to 5, "6" to 5, "V1" to 5, "VL" to 5, "PVI" to 5, "P6" to 5,
-        "VII" to 6, "7" to 6, "V11" to 6, "VLL" to 6, "PVII" to 6, "P7" to 6,
-        "VIII" to 7, "8" to 7, "V111" to 7, "VLLL" to 7, "PVIII" to 7, "P8" to 7
+        "I" to 0, "1" to 0, "01" to 0, "1ST" to 0, "IST" to 0, "FIRST" to 0,
+        "L" to 0, "|" to 0, "!" to 0, "PI" to 0, "P1" to 0,
+        "II" to 1, "2" to 1, "02" to 1, "2ND" to 1, "IIND" to 1, "SECOND" to 1,
+        "LL" to 1, "11" to 1, "PII" to 1, "P2" to 1,
+        "III" to 2, "3" to 2, "03" to 2, "3RD" to 2, "IIIRD" to 2, "THIRD" to 2,
+        "LLL" to 2, "111" to 2, "PIII" to 2, "P3" to 2,
+        "IV" to 3, "4" to 3, "04" to 3, "4TH" to 3, "IVTH" to 3, "FOURTH" to 3,
+        "1V" to 3, "LV" to 3, "PIV" to 3, "P4" to 3,
+        "V" to 4, "5" to 4, "05" to 4, "5TH" to 4, "VTH" to 4, "FIFTH" to 4,
+        "PV" to 4, "P5" to 4,
+        "VI" to 5, "6" to 5, "06" to 5, "6TH" to 5, "VITH" to 5, "SIXTH" to 5,
+        "V1" to 5, "VL" to 5, "PVI" to 5, "P6" to 5,
+        "VII" to 6, "7" to 6, "07" to 6, "7TH" to 6, "VIITH" to 6, "SEVENTH" to 6,
+        "V11" to 6, "VLL" to 6, "PVII" to 6, "P7" to 6,
+        "VIII" to 7, "8" to 7, "08" to 7, "8TH" to 7, "VIIITH" to 7, "EIGHTH" to 7,
+        "V111" to 7, "VLLL" to 7, "PVIII" to 7, "P8" to 7
     )
 
     private val FOOTER_NOISE_REGEX = Regex(
@@ -59,7 +69,29 @@ object TimetableGridParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val TIME_RANGE_REGEX = Regex("""\d{1,2}\s*[:.;]\s*\d{2}""")
+
     private val FREE_PLACEHOLDERS = setOf("-", "--", "—", "–", "FREE", "NIL", "NONE", "N/A", "OFF", "X")
+
+    private val EXACT_BREAK_ALPHA = setOf(
+        "LUNCH", "LAUNCH", "RECESS", "BREAK", "INTERVAL", "BRK",
+        "FOOD", "FOODBREAK", "FOODTIME", "LUNCHBREAK", "LAUNCHBREAK", "RECESSBREAK",
+        "SHORTBREAK", "LONGBREAK", "SNACK", "SNACKS", "SNACKBREAK",
+        "TIFFIN", "TIFFINBREAK", "TEABREAK", "FRUITBREAK", "WATERBREAK",
+        "MILKBREAK", "MEALBREAK", "MIDDAY", "MIDDAYMEAL", "MDM", "RECES"
+    )
+
+    private val BREAK_KEYWORDS = listOf(
+        "FOOD BREAK", "LUNCH BREAK", "LAUNCH BREAK", "RECESS BREAK",
+        "SHORT BREAK", "LONG BREAK", "SNACK BREAK", "TIFFIN BREAK",
+        "TEA BREAK", "FRUIT BREAK", "WATER BREAK", "MILK BREAK",
+        "MEAL BREAK", "MID DAY", "LUNCH", "LAUNCH", "RECESS", "INTERVAL", "TIFFIN"
+    )
+
+    // Letters commonly printed vertically down a break column
+    private val VERTICAL_BREAK_LETTERS = setOf(
+        "L", "U", "N", "C", "H", "A", "R", "E", "S", "B", "K", "F", "O", "D", "T", "I"
+    )
 
     /**
      * Reconstructs the 6x8 weekly timetable from 2D ML Kit OCR bounding boxes.
@@ -78,6 +110,7 @@ object TimetableGridParser {
 
         // Choose the best canonical upright orientation (0°, 90° CW, 180°, 270° CW)
         val upright = selectCanonicalOrientation(cleaned)
+        val rawOcrLines = reconstructHorizontalLines(upright)
 
         // 1. Locate weekday row anchors (1..6 for Monday..Saturday)
         val rawDayAnchors = mutableMapOf<Int, OcrBoxPiece>()
@@ -94,16 +127,17 @@ object TimetableGridParser {
 
         if (rawDayAnchors.size < 2) {
             // Fallback: try plain text parsing on reconstructed lines
-            val fallbackLines = reconstructHorizontalLines(upright)
-            val textFallback = parsePastedText(fallbackLines.joinToString("\n"))
+            val textFallback = parsePastedText(rawOcrLines.joinToString("\n"))
             if (textFallback.success) {
                 return textFallback.copy(
-                    warnings = textFallback.warnings + "Weekday column was partially obscured; parsed using line fallback — please verify cells."
+                    warnings = textFallback.warnings + "Weekday column was partially obscured; parsed using line fallback — please verify cells.",
+                    rawOcrLines = rawOcrLines
                 )
             }
             return TimetableGridParseResult(
                 success = false,
-                errorMessage = "Could not locate Monday–Saturday rows in the photo. Make sure the full timetable grid is visible."
+                errorMessage = "Could not locate Monday–Saturday rows in the photo. Make sure the full timetable grid is visible.",
+                rawOcrLines = rawOcrLines
             )
         }
 
@@ -117,61 +151,47 @@ object TimetableGridParser {
         val firstDayTopY = rowCenters[1]!! - rowStep * 0.55
         val lastDayBottomY = rowCenters[6]!! + rowStep * 0.55
 
-        // 2. Locate Period header row (I..VIII) above Monday
-        val headerBandMinY = firstDayTopY - rowStep * 1.45
-        val headerBandMaxY = rowCenters[1]!! - rowStep * 0.28
+        // 2. Locate Period header row (I..VIII) above Monday — supports optional Time row between Header and Monday
+        val headerBandMinY = firstDayTopY - rowStep * 2.8
+        val headerBandMaxY = rowCenters[1]!! - rowStep * 0.25
 
         val headerCandidates = upright.filter { p ->
             p.centerY in headerBandMinY..headerBandMaxY && p.centerX > dayColCenterX
         }
 
-        val rawColAnchors = mutableMapOf<Int, Double>()
-        val matchedHeaderBoxes = mutableListOf<OcrBoxPiece>()
-        for (p in headerCandidates) {
-            // Skip "DAY" or "LUNCH"
-            val norm = p.text.uppercase(Locale.ROOT).trim()
-            if (norm == "DAY" || norm == "DAYS" || isLunchWord(norm)) continue
-            val colIdx = matchPeriodHeaderToken(norm)
-            if (colIdx != null && !rawColAnchors.containsKey(colIdx)) {
-                rawColAnchors[colIdx] = p.centerX
-                matchedHeaderBoxes.add(p)
-            }
-        }
+        val (rawColAnchors, matchedHeaderBoxes) = extractPeriodHeaderAnchors(headerCandidates, rowStep)
+        val tableRightX = upright
+            .filter { it.centerY in firstDayTopY..lastDayBottomY }
+            .maxOfOrNull { it.right.toDouble() }
+            ?: (dayColRightX + 800.0)
 
-        // Detect optional LUNCH / RECESS vertical gap column
-        val lunchPieces = upright.filter { p ->
-            p.centerX > dayColRightX &&
-                p.centerY >= headerBandMinY &&
-                p.centerY <= lastDayBottomY &&
-                isLunchMarker(p.text, upright)
-        }
-        val lunchCenterX: Double? = when {
-            lunchPieces.isNotEmpty() -> lunchPieces.map { it.centerX }.sorted().let { it[it.size / 2] }
-            rawColAnchors.containsKey(3) && rawColAnchors.containsKey(4) -> {
-                val gap45 = rawColAnchors[4]!! - rawColAnchors[3]!!
-                val typicalStep = estimatePeriodColumnStep(rawColAnchors)
-                if (gap45 > typicalStep * 1.45) (rawColAnchors[3]!! + rawColAnchors[4]!!) / 2.0 else null
-            }
-            else -> null
-        }
+        // 3. Detect ALL break columns (0, 1, or 2+: Food Break, Lunch/Launch Break, Recess, etc.)
+        val breakZoneCenters = detectBreakZoneCenters(
+            upright = upright,
+            rawColAnchors = rawColAnchors,
+            dayColRightX = dayColRightX,
+            tableRightX = tableRightX,
+            headerBandMinY = headerBandMinY,
+            lastDayBottomY = lastDayBottomY
+        )
 
         val colCenters = interpolateColumnCenters(
             anchors = rawColAnchors,
             dayColRightX = dayColRightX,
-            lunchCenterX = lunchCenterX,
-            tableRightX = upright.filter { it.centerY in firstDayTopY..lastDayBottomY }.maxOfOrNull { it.right.toDouble() }
-                ?: (dayColRightX + 800.0)
+            breakZoneCenters = breakZoneCenters,
+            tableRightX = tableRightX
         )
-        val colStep = estimatePeriodColumnStep(colCenters)
+        val colStep = estimatePeriodColumnStep(colCenters, breakZoneCenters)
 
-        // 3. Detect optional header title above the Roman-numeral header row (e.g. "COMPUTER INSTRUCTOR")
+        // 4. Detect optional header title above the period header row (e.g. "COMPUTER INSTRUCTOR")
         val headerRowTopY = matchedHeaderBoxes.minOfOrNull { it.top.toDouble() } ?: firstDayTopY
         val titlePieces = upright.filter { p ->
             p.bottom < headerRowTopY - 4.0 &&
                 !FOOTER_NOISE_REGEX.containsMatchIn(p.text) &&
                 p.text.length >= 3 &&
                 matchWeekdayToken(p.text) == null &&
-                matchPeriodHeaderToken(p.text.uppercase(Locale.ROOT)) == null
+                matchPeriodHeaderToken(p.text.uppercase(Locale.ROOT)) == null &&
+                !isBreakWord(p.text.uppercase(Locale.ROOT))
         }.sortedWith(compareBy<OcrBoxPiece> { it.centerY }.thenBy { it.centerX })
 
         val detectedTitle = titlePieces
@@ -180,7 +200,7 @@ object TimetableGridParser {
             .trim()
             .takeIf { it.length in 3..45 }
 
-        // 4. Assign all interior content pieces to their (day, period) cell
+        // 5. Assign all interior content pieces to their (day, period) cell
         val usedAnchorBoxes = rawDayAnchors.values.toSet()
         val cellBuckets = Array(6) { Array(8) { mutableListOf<OcrBoxPiece>() } }
 
@@ -189,17 +209,14 @@ object TimetableGridParser {
             if (p.centerY < firstDayTopY || p.centerY > lastDayBottomY) continue
             if (p.centerX <= dayColRightX) continue
             if (FOOTER_NOISE_REGEX.containsMatchIn(p.text)) continue
-            if (isLunchWord(p.text.uppercase(Locale.ROOT))) continue
+            if (isBreakWord(p.text.uppercase(Locale.ROOT))) continue
 
-            // Ignore single vertical letters inside the LUNCH column (L, U, N, C, H)
-            if (lunchCenterX != null) {
-                val distToLunch = abs(p.centerX - lunchCenterX)
+            // Exclude any piece belonging to a detected break column (Food Break, Lunch, Recess, vertical letters, break timings)
+            if (breakZoneCenters.isNotEmpty()) {
+                val nearestBreakDist = breakZoneCenters.minOf { abs(p.centerX - it) }
                 val nearestColDist = colCenters.values.minOf { abs(p.centerX - it) }
-                if (distToLunch < nearestColDist && distToLunch < colStep * 0.55) {
-                    val up = p.text.uppercase(Locale.ROOT).trim()
-                    if (up in setOf("L", "U", "N", "C", "H", "LU", "NC", "CH", "LUNCH", "RECESS", "BREAK")) {
-                        continue
-                    }
+                if (nearestBreakDist < nearestColDist && nearestBreakDist < colStep * 0.54) {
+                    continue
                 }
             }
 
@@ -209,18 +226,21 @@ object TimetableGridParser {
 
             // Find nearest period column (0..7)
             val bestCol = colCenters.entries.minByOrNull { abs(p.centerX - it.value) } ?: continue
-            if (abs(p.centerX - bestCol.value) > colStep * 0.68) continue
+            if (abs(p.centerX - bestCol.value) > colStep * 0.66) continue
 
             cellBuckets[bestDay.key - 1][bestCol.key].add(p)
         }
 
-        // 5. Merge stacked lines inside each cell (top-to-bottom, then left-to-right)
+        // 6. Merge stacked lines inside each cell (top-to-bottom, then left-to-right)
         val warnings = mutableListOf<String>()
         if (rawDayAnchors.size < 6) {
             warnings.add("Only ${rawDayAnchors.size}/6 weekday labels were clearly read; missing rows were estimated.")
         }
         if (rawColAnchors.size < 6) {
-            warnings.add("Some Roman numeral column headers (I–VIII) were estimated — check column alignment below.")
+            warnings.add("Some period column headers (I–VIII) were estimated — check column alignment or use Shift ←/→ below.")
+        }
+        if (breakZoneCenters.size >= 2) {
+            warnings.add("Detected ${breakZoneCenters.size} break columns and aligned Periods I–VIII around them.")
         }
 
         val grid = linkedMapOf<String, List<String>>()
@@ -242,7 +262,8 @@ object TimetableGridParser {
         if (classCount == 0) {
             return TimetableGridParseResult(
                 success = false,
-                errorMessage = "Found the table frame, but no class entries were readable. Try a sharper photo or Paste text."
+                errorMessage = "Found the table frame, but no class entries were readable. Try a sharper photo or Paste text.",
+                rawOcrLines = rawOcrLines
             )
         }
 
@@ -251,13 +272,15 @@ object TimetableGridParser {
             grid = grid,
             detectedClassCount = classCount,
             detectedHeaderTitle = detectedTitle,
-            warnings = warnings
+            warnings = warnings,
+            rawOcrLines = rawOcrLines
         )
     }
 
     /**
      * Parses pasted timetable text (tab-separated, pipe-separated, comma-separated, or
      * weekday-prefixed lines like "Mon: -, COMPUTER 5A, ART 2B, ...").
+     * Skips any number of break columns (Food Break, Recess, Lunch, Launch, etc.).
      */
     fun parsePastedText(rawText: String): TimetableGridParseResult {
         val lines = rawText.lines()
@@ -275,7 +298,7 @@ object TimetableGridParser {
             for (d in 1..6) put(d.toString(), MutableList(8) { "" })
         }
 
-        var lunchColIdx: Int? = null
+        val breakColIndices = mutableSetOf<Int>()
         var daysMatched = 0
         var classCount = 0
 
@@ -283,12 +306,15 @@ object TimetableGridParser {
             val cells = splitPastedRow(line)
             if (cells.isEmpty()) continue
 
-            // Check if this is a header row containing Roman numerals + optional LUNCH
+            // Check if this is a header row containing period numerals + optional break columns
             val upperCells = cells.map { it.uppercase(Locale.ROOT).trim() }
             val romanHits = upperCells.count { matchPeriodHeaderToken(it) != null }
             if (romanHits >= 4) {
-                val lunchIdx = upperCells.indexOfFirst { isLunchWord(it) }
-                if (lunchIdx >= 1) lunchColIdx = lunchIdx
+                upperCells.forEachIndexed { idx, cellText ->
+                    if (idx >= 1 && isBreakWord(cellText)) {
+                        breakColIndices.add(idx)
+                    }
+                }
                 continue
             }
 
@@ -313,9 +339,7 @@ object TimetableGridParser {
                 val filteredValues = rawValues.mapIndexedNotNull { idx, value ->
                     val rawColPos = idx + 1 // accounting for day column at index 0
                     val up = value.uppercase(Locale.ROOT).trim()
-                    if (lunchColIdx != null && rawColPos == lunchColIdx) {
-                        null
-                    } else if (isLunchWord(up)) {
+                    if (rawColPos in breakColIndices || isBreakWord(up)) {
                         null
                     } else {
                         value
@@ -334,7 +358,8 @@ object TimetableGridParser {
         if (daysMatched == 0 || classCount == 0) {
             return TimetableGridParseResult(
                 success = false,
-                errorMessage = "Could not find Monday–Saturday timetable rows. Format example:\nMon: -, COMPUTER 5A, ART 2B, COMPUTER 3A, -, COMPUTER 4A, ART 1B, LIBRARY 5A"
+                errorMessage = "Could not find Monday–Saturday timetable rows. Format example:\nMon: -, COMPUTER 5A, ART 2B, COMPUTER 3A, -, COMPUTER 4A, ART 1B, LIBRARY 5A",
+                rawOcrLines = lines
             )
         }
 
@@ -347,8 +372,318 @@ object TimetableGridParser {
             success = true,
             grid = grid.mapValues { it.value.toList() },
             detectedClassCount = classCount,
-            warnings = warnings
+            warnings = warnings,
+            rawOcrLines = lines
         )
+    }
+
+    /**
+     * Groups header candidates into horizontal Y bands and picks the band with the strongest
+     * monotonically left-to-right Period I..VIII sequence.
+     */
+    private fun extractPeriodHeaderAnchors(
+        headerCandidates: List<OcrBoxPiece>,
+        rowStep: Double
+    ): Pair<Map<Int, Double>, List<OcrBoxPiece>> {
+        val matched = headerCandidates.mapNotNull { p ->
+            val norm = p.text.uppercase(Locale.ROOT).trim()
+            if (norm == "DAY" || norm == "DAYS" || norm == "TIME" || norm == "TIMING" || isBreakWord(norm)) {
+                null
+            } else {
+                matchPeriodHeaderToken(norm)?.let { colIdx -> colIdx to p }
+            }
+        }
+        if (matched.isEmpty()) return emptyMap<Int, Double>() to emptyList()
+
+        // Cluster matched header pieces into horizontal bands so a Time row or Title doesn't mix in
+        val bandTol = (rowStep * 0.48).coerceAtLeast(22.0)
+        val bands = mutableListOf<MutableList<Pair<Int, OcrBoxPiece>>>()
+        for (pair in matched.sortedBy { it.second.centerY }) {
+            val target = bands.firstOrNull { band ->
+                val avgY = band.map { it.second.centerY }.average()
+                abs(pair.second.centerY - avgY) <= bandTol
+            }
+            if (target != null) target.add(pair) else bands.add(mutableListOf(pair))
+        }
+
+        // Pick the band with the most distinct monotonically ordered period indices
+        var bestMap = mapOf<Int, Double>()
+        var bestBoxes = listOf<OcrBoxPiece>()
+        var bestScore = -1.0
+
+        for (band in bands) {
+            val byX = band.sortedBy { it.second.centerX }
+            val picked = linkedMapOf<Int, OcrBoxPiece>()
+            var lastIdx = -1
+            for ((idx, box) in byX) {
+                if (idx > lastIdx && !picked.containsKey(idx)) {
+                    picked[idx] = box
+                    lastIdx = idx
+                }
+            }
+            // Fallback: if strict monotonic left-to-right missed an item due to slight jitter, fill missing
+            for ((idx, box) in byX) {
+                if (!picked.containsKey(idx)) {
+                    val leftOk = picked.filterKeys { it < idx }.values.all { it.centerX < box.centerX }
+                    val rightOk = picked.filterKeys { it > idx }.values.all { it.centerX > box.centerX }
+                    if (leftOk && rightOk) picked[idx] = box
+                }
+            }
+            val score = picked.size * 10.0 + (band.map { it.second.centerY }.average() / 10000.0)
+            if (score > bestScore) {
+                bestScore = score
+                bestMap = picked.mapValues { it.value.centerX }
+                bestBoxes = picked.values.toList()
+            }
+        }
+
+        return bestMap to bestBoxes
+    }
+
+    /**
+     * Detects 0, 1, or 2+ break column X centers across the timetable using three complementary signals:
+     * 1) Explicit break headers/cells (Food Break, Lunch, Launch, Recess, Short Break, Tiffin, Interval, etc.)
+     * 2) Vertically stacked single-letter break columns (F/O/O/D, L/U/N/C/H, R/E/C/E/S/S, B/R/E/A/K)
+     * 3) Anomalous wide gaps between ANY consecutive period headers (c, c+1)
+     */
+    private fun detectBreakZoneCenters(
+        upright: List<OcrBoxPiece>,
+        rawColAnchors: Map<Int, Double>,
+        dayColRightX: Double,
+        tableRightX: Double,
+        headerBandMinY: Double,
+        lastDayBottomY: Double
+    ): List<Double> {
+        val prelimStep = estimateBaseSingleStep(rawColAnchors, dayColRightX, tableRightX)
+        val clusterTol = (prelimStep * 0.42).coerceAtLeast(24.0)
+
+        // Collect all explicit break-word pieces inside header or grid area
+        val candidateXs = mutableListOf<Double>()
+        val inTable = upright.filter { p ->
+            p.centerX > dayColRightX && p.centerY in headerBandMinY..lastDayBottomY
+        }
+
+        for (p in inTable) {
+            if (isBreakWord(p.text.uppercase(Locale.ROOT))) {
+                candidateXs.add(p.centerX)
+            }
+        }
+
+        // Detect vertically stacked break-letter columns (e.g. F/O/O/D or L/U/N/C/H) clustered by X
+        val singleLetterCandidates = inTable.filter { p ->
+            val up = p.text.uppercase(Locale.ROOT).replace(Regex("[^A-Z]"), "")
+            up.length in 1..2 && up.all { ch -> ch.toString() in VERTICAL_BREAK_LETTERS }
+        }
+        val letterXClusters = mutableListOf<MutableList<OcrBoxPiece>>()
+        for (p in singleLetterCandidates.sortedBy { it.centerX }) {
+            val cluster = letterXClusters.firstOrNull { c ->
+                abs(p.centerX - c.map { it.centerX }.average()) <= clusterTol * 0.7
+            }
+            if (cluster != null) cluster.add(p) else letterXClusters.add(mutableListOf(p))
+        }
+        for (cluster in letterXClusters) {
+            val distinctRows = cluster.map { (it.centerY / 20.0).toInt() }.distinct().size
+            if (distinctRows >= 3) {
+                val avgX = cluster.map { it.centerX }.average()
+                // Make sure this vertical stack isn't sitting directly on a confirmed Period column header
+                val nearConfirmedAnchor = rawColAnchors.values.any { abs(it - avgX) < prelimStep * 0.35 }
+                if (!nearConfirmedAnchor) {
+                    candidateXs.add(avgX)
+                }
+            }
+        }
+
+        // Detect anomalous wide inter-column gaps between ANY consecutive period headers (c, c+1)
+        for (c in 0..6) {
+            val xA = rawColAnchors[c]
+            val xB = rawColAnchors[c + 1]
+            if (xA != null && xB != null && xB > xA) {
+                val gap = xB - xA
+                if (gap > prelimStep * 1.42) {
+                    candidateXs.add((xA + xB) / 2.0)
+                }
+            }
+        }
+
+        if (candidateXs.isEmpty()) return emptyList()
+
+        // Merge nearby candidate X positions into distinct sorted break-zone centers
+        val merged = mutableListOf<MutableList<Double>>()
+        for (x in candidateXs.sorted()) {
+            val existing = merged.firstOrNull { abs(x - it.average()) <= clusterTol }
+            if (existing != null) existing.add(x) else merged.add(mutableListOf(x))
+        }
+
+        // Filter out any candidate that directly collides with a confirmed period anchor
+        return merged.map { it.average() }
+            .filter { bx -> rawColAnchors.values.none { abs(it - bx) < prelimStep * 0.30 } }
+            .sorted()
+    }
+
+    /**
+     * Estimates the width of a single non-break period column even when 1 or 2 break gaps exist.
+     */
+    private fun estimateBaseSingleStep(
+        anchors: Map<Int, Double>,
+        dayColRightX: Double,
+        tableRightX: Double
+    ): Double {
+        val adjDiffs = mutableListOf<Double>()
+        for (c in 0..6) {
+            val xa = anchors[c]
+            val xb = anchors[c + 1]
+            if (xa != null && xb != null && xb > xa) {
+                adjDiffs.add(xb - xa)
+            }
+        }
+        if (adjDiffs.isNotEmpty()) {
+            adjDiffs.sort()
+            val minDiff = adjDiffs.first()
+            // Non-break adjacent pairs cluster tightly near the minimum adjacent step
+            val nonBreakDiffs = adjDiffs.filter { it <= minDiff * 1.32 }
+            if (nonBreakDiffs.isNotEmpty()) {
+                return nonBreakDiffs[nonBreakDiffs.size / 2]
+            }
+            return adjDiffs[adjDiffs.size / 2]
+        }
+        val sorted = anchors.entries.sortedBy { it.key }
+        if (sorted.size >= 2) {
+            val perCol = (0 until sorted.lastIndex).mapNotNull { i ->
+                val dk = sorted[i + 1].key - sorted[i].key
+                val dx = sorted[i + 1].value - sorted[i].value
+                if (dk > 0 && dx > 0) dx / dk else null
+            }.sorted()
+            if (perCol.isNotEmpty()) return perCol.first()
+        }
+        return ((tableRightX - dayColRightX) / 9.0).coerceAtLeast(36.0)
+    }
+
+    /**
+     * Interpolates any missing period columns (0..7) while cleanly jumping over ALL detected
+     * break zones (Food Break, Lunch Break, Recess, etc.) at any position.
+     */
+    private fun interpolateColumnCenters(
+        anchors: Map<Int, Double>,
+        dayColRightX: Double,
+        breakZoneCenters: List<Double>,
+        tableRightX: Double
+    ): Map<Int, Double> {
+        val result = anchors.toMutableMap()
+        val step = estimatePeriodColumnStep(anchors, breakZoneCenters).takeIf { it > 15.0 }
+            ?: ((tableRightX - dayColRightX) / (8.0 + breakZoneCenters.size * 0.85)).coerceAtLeast(30.0)
+
+        // Estimate average extra gap added by a break column
+        val measuredBreakExtras = mutableListOf<Double>()
+        for (c in 0..6) {
+            val xa = anchors[c]
+            val xb = anchors[c + 1]
+            if (xa != null && xb != null && breakZoneCenters.any { it in xa..xb }) {
+                val extra = (xb - xa) - step
+                if (extra > step * 0.25) measuredBreakExtras.add(extra)
+            }
+        }
+        val breakExtra = if (measuredBreakExtras.isNotEmpty()) {
+            measuredBreakExtras.sorted()[measuredBreakExtras.size / 2]
+        } else {
+            step * 0.85
+        }
+
+        if (result.isEmpty()) {
+            var cursor = dayColRightX + step * 0.55
+            for (c in 0..7) {
+                val hitBreak = breakZoneCenters.firstOrNull { abs(it - cursor) < step * 0.45 }
+                if (hitBreak != null) {
+                    cursor = maxOf(hitBreak + step * 0.72, cursor + breakExtra)
+                }
+                result[c] = cursor
+                cursor += step
+            }
+            return result
+        }
+
+        // Fill any interior gaps between two known anchors first (piecewise around break zones)
+        val knownIndices = result.keys.sorted()
+        for (i in 0 until knownIndices.lastIndex) {
+            val leftIdx = knownIndices[i]
+            val rightIdx = knownIndices[i + 1]
+            if (rightIdx - leftIdx <= 1) continue
+            val leftX = result[leftIdx]!!
+            val rightX = result[rightIdx]!!
+            val breaksBetween = breakZoneCenters.filter { it > leftX + step * 0.25 && it < rightX - step * 0.25 }
+            val missingCount = rightIdx - leftIdx
+            val localStep = ((rightX - leftX - breaksBetween.size * breakExtra) / missingCount)
+                .coerceIn(step * 0.72, step * 1.28)
+            var cursor = leftX
+            for (c in (leftIdx + 1) until rightIdx) {
+                var nextX = cursor + localStep
+                val crossedBreak = breaksBetween.firstOrNull { bx ->
+                    bx > cursor + localStep * 0.2 && bx < nextX + localStep * 0.45
+                }
+                if (crossedBreak != null) {
+                    nextX = maxOf(crossedBreak + localStep * 0.70, cursor + localStep + breakExtra)
+                }
+                result[c] = nextX
+                cursor = nextX
+            }
+        }
+
+        // Extrapolate leftward from leftmost known anchor
+        val firstKnown = result.keys.min()
+        for (c in (firstKnown - 1) downTo 0) {
+            val rightX = result[c + 1]!!
+            var prevX = rightX - step
+            val crossedBreak = breakZoneCenters.lastOrNull { bx ->
+                bx < rightX - step * 0.25 && bx > prevX - step * 0.45
+            }
+            if (crossedBreak != null) {
+                prevX = minOf(crossedBreak - step * 0.70, rightX - step - breakExtra)
+            }
+            result[c] = prevX
+        }
+
+        // Extrapolate rightward from rightmost known anchor
+        val lastKnown = result.keys.max()
+        for (c in (lastKnown + 1)..7) {
+            val leftX = result[c - 1]!!
+            var nextX = leftX + step
+            val crossedBreak = breakZoneCenters.firstOrNull { bx ->
+                bx > leftX + step * 0.25 && bx < nextX + step * 0.45
+            }
+            if (crossedBreak != null) {
+                nextX = maxOf(crossedBreak + step * 0.70, leftX + step + breakExtra)
+            }
+            result[c] = nextX
+        }
+
+        return result
+    }
+
+    private fun estimatePeriodColumnStep(
+        anchors: Map<Int, Double>,
+        breakZoneCenters: List<Double>
+    ): Double {
+        val cleanDiffs = mutableListOf<Double>()
+        for (c in 0..6) {
+            val xa = anchors[c]
+            val xb = anchors[c + 1]
+            if (xa != null && xb != null && xb > xa) {
+                val straddlesBreak = breakZoneCenters.any { bx -> bx > xa && bx < xb }
+                if (!straddlesBreak) {
+                    cleanDiffs.add(xb - xa)
+                }
+            }
+        }
+        if (cleanDiffs.isNotEmpty()) {
+            cleanDiffs.sort()
+            return cleanDiffs[cleanDiffs.size / 2]
+        }
+        val allAdj = (0..6).mapNotNull { c ->
+            val xa = anchors[c]
+            val xb = anchors[c + 1]
+            if (xa != null && xb != null && xb > xa) xb - xa else null
+        }.sorted()
+        if (allAdj.isNotEmpty()) return allAdj.first()
+        return 80.0
     }
 
     private fun selectCanonicalOrientation(pieces: List<OcrBoxPiece>): List<OcrBoxPiece> {
@@ -464,7 +799,6 @@ object TimetableGridParser {
         val sorted = anchors.entries.sortedBy { it.key }
         val result = anchors.mapValues { it.value.centerY }.toMutableMap()
 
-        // Linear fit across available weekday indices (1..6) for rock-solid interpolation
         val meanK = sorted.map { it.key.toDouble() }.average()
         val meanY = sorted.map { it.value.centerY }.average()
         var num = 0.0
@@ -485,80 +819,6 @@ object TimetableGridParser {
         return result
     }
 
-    private fun interpolateColumnCenters(
-        anchors: Map<Int, Double>,
-        dayColRightX: Double,
-        lunchCenterX: Double?,
-        tableRightX: Double
-    ): Map<Int, Double> {
-        val result = anchors.toMutableMap()
-
-        // Estimate uniform step within morning block (0..3) and afternoon block (4..7)
-        val morningAnchors = anchors.filterKeys { it in 0..3 }
-        val afternoonAnchors = anchors.filterKeys { it in 4..7 }
-        val step = estimatePeriodColumnStep(anchors).takeIf { it > 15.0 }
-            ?: ((tableRightX - dayColRightX) / if (lunchCenterX != null) 9.0 else 8.0).coerceAtLeast(30.0)
-
-        // Fill morning columns (0..3)
-        if (morningAnchors.isNotEmpty()) {
-            val (refIdx, refX) = morningAnchors.entries.sortedBy { it.key }.first()
-            for (c in 0..3) {
-                if (!result.containsKey(c)) {
-                    result[c] = refX + (c - refIdx) * step
-                }
-            }
-        } else {
-            val startX = dayColRightX + step * 0.55
-            for (c in 0..3) result[c] = startX + c * step
-        }
-
-        // Fill afternoon columns (4..7), accounting for LUNCH column gap if present
-        if (afternoonAnchors.isNotEmpty()) {
-            val (refIdx, refX) = afternoonAnchors.entries.sortedBy { it.key }.first()
-            for (c in 4..7) {
-                if (!result.containsKey(c)) {
-                    result[c] = refX + (c - refIdx) * step
-                }
-            }
-        } else {
-            val p4X = result[3]!!
-            val p5Start = if (lunchCenterX != null && lunchCenterX > p4X) {
-                lunchCenterX + (lunchCenterX - p4X).coerceIn(step * 0.6, step * 1.4)
-            } else {
-                p4X + step * 1.7
-            }
-            for (c in 4..7) {
-                result[c] = p5Start + (c - 4) * step
-            }
-        }
-
-        return result
-    }
-
-    private fun estimatePeriodColumnStep(anchors: Map<Int, Double>): Double {
-        val diffs = mutableListOf<Double>()
-        // Only adjacent columns within the same half (0-1, 1-2, 2-3, 4-5, 5-6, 6-7) to exclude LUNCH gap
-        val pairs = listOf(0 to 1, 1 to 2, 2 to 3, 4 to 5, 5 to 6, 6 to 7)
-        for ((a, b) in pairs) {
-            val xa = anchors[a]
-            val xb = anchors[b]
-            if (xa != null && xb != null && xb > xa) {
-                diffs.add(xb - xa)
-            }
-        }
-        if (diffs.isEmpty()) {
-            val sorted = anchors.entries.sortedBy { it.key }
-            for (i in 0 until sorted.lastIndex) {
-                val kDiff = sorted[i + 1].key - sorted[i].key
-                val xDiff = sorted[i + 1].value - sorted[i].value
-                if (kDiff > 0 && xDiff > 0) diffs.add(xDiff / kDiff)
-            }
-        }
-        if (diffs.isEmpty()) return 80.0
-        diffs.sort()
-        return diffs[diffs.size / 2]
-    }
-
     private fun estimateStep(sortedValues: List<Double>, fallback: Double): Double {
         if (sortedValues.size < 2) return fallback
         val diffs = (0 until sortedValues.lastIndex).mapNotNull { i ->
@@ -568,7 +828,6 @@ object TimetableGridParser {
     }
 
     private fun formatCellPieces(bucket: List<OcrBoxPiece>): String {
-        // Cluster into horizontal sub-lines by centerY, sort lines top->bottom and pieces left->right
         val avgH = bucket.map { it.height }.average().coerceAtLeast(10.0)
         val sortedByY = bucket.sortedBy { it.centerY }
         val lines = mutableListOf<MutableList<OcrBoxPiece>>()
@@ -595,7 +854,7 @@ object TimetableGridParser {
             .trim()
         if (cleaned.isEmpty()) return ""
         val upper = cleaned.uppercase(Locale.ROOT)
-        if (upper in FREE_PLACEHOLDERS || isLunchWord(upper)) return ""
+        if (upper in FREE_PLACEHOLDERS || isBreakWord(upper)) return ""
         return upper
     }
 
@@ -621,30 +880,39 @@ object TimetableGridParser {
     }
 
     private fun matchPeriodHeaderToken(rawUpper: String): Int? {
-        val cleaned = rawUpper
-            .removePrefix("PERIOD")
-            .removePrefix("PER")
-            .replace(Regex("[^A-Z0-9|]"), "")
+        // Strip trailing time range or parenthetical note (e.g. "I (8:00-8:40)", "1st 08:00-08:40")
+        var stripped = rawUpper.trim()
+        val timeMatch = TIME_RANGE_REGEX.find(stripped)
+        if (timeMatch != null) {
+            stripped = stripped.substring(0, timeMatch.range.first).trim()
+        }
+        val parenIdx = stripped.indexOf('(')
+        if (parenIdx > 0) {
+            stripped = stripped.substring(0, parenIdx).trim()
+        }
+        if (stripped.isEmpty()) return null
+
+        // Remove leading or trailing "PERIOD" / "PER" / "NO" labels
+        val cleaned = stripped
+            .replace(Regex("""\b(?:PERIOD|PER\.?|NO\.?)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^A-Z0-9|!]"), "")
             .trim()
         if (cleaned.isEmpty()) return null
         return ROMAN_HEADER_MAP[cleaned]
     }
 
-    private fun isLunchWord(upper: String): Boolean {
-        val alpha = upper.replace(Regex("[^A-Z]"), "")
-        return alpha == "LUNCH" || alpha == "RECESS" || alpha == "BREAK" || alpha == "INTERVAL"
-    }
-
-    private fun isLunchMarker(raw: String, allPieces: List<OcrBoxPiece>): Boolean {
-        val up = raw.uppercase(Locale.ROOT).trim()
-        if (isLunchWord(up)) return true
-        // Vertical stacked L / U / N / C / H letters
-        if (up == "L" || up == "U" || up == "N" || up == "C" || up == "H") {
-            val sameColSingleLetters = allPieces.count { other ->
-                other.text.trim().length == 1 &&
-                    other.text.uppercase(Locale.ROOT).trim() in setOf("L", "U", "N", "C", "H")
-            }
-            return sameColSingleLetters >= 3
+    private fun isBreakWord(upper: String): Boolean {
+        val stripped = TIME_RANGE_REGEX.replace(upper, " ")
+            .replace(Regex("""\([^)]*\)"""), " ")
+            .trim()
+        val alpha = stripped.replace(Regex("[^A-Z]"), "")
+        if (alpha.isEmpty()) return false
+        if (alpha in EXACT_BREAK_ALPHA) return true
+        val normalizedSpace = stripped.replace(Regex("[^A-Z]+"), " ").trim()
+        if (BREAK_KEYWORDS.any { normalizedSpace == it || normalizedSpace.contains(it) }) {
+            // Guard against real subject names with a grade/section like "FOOD SCIENCE 9A"
+            val hasClassToken = Regex("""\b\d{1,2}\s*[A-F]\b""").containsMatchIn(upper)
+            if (!hasClassToken) return true
         }
         return false
     }
@@ -662,7 +930,7 @@ object TimetableGridParser {
             }
         }
         return rows.map { row ->
-            row.sortedBy { it.centerX }.joinToString("\t") { it.text }
+            row.sortedBy { it.centerX }.joinToString(" | ") { it.text }
         }
     }
 }

@@ -43,6 +43,7 @@ import com.example.domain.UpdateCheckResult
 import com.example.domain.UpdateDownloadState
 import com.example.model.AppData
 import com.example.model.BellSlot
+import com.example.model.SlotType
 import com.example.model.DefaultSeedData
 import com.example.model.HolidayRange
 import com.example.model.TopicEntry
@@ -1473,6 +1474,137 @@ class PeriodTimerAcceptanceTest {
                 currentFingerprint = AlarmSyncFingerprint.compute(defaultData, day2, canScheduleExactAlarms = true)
             )
         )
+    }
+
+    @Test
+    fun check25_ocrMultiBreakTimetableAndPeriod1BellRecovery() {
+        // 1. Weekly Timetable OCR with TWO breaks: Food Break after Period 2 AND Launch/Lunch Break after Period 4
+        //    Columns X: Day=50, P1=180, P2=280, FOOD_BREAK=370, P3=460, P4=560, LAUNCH=650, P5=740, P6=840, P7=940, P8=1040
+        val colXs = listOf(180, 280, 460, 560, 740, 840, 940, 1040)
+        val foodBreakX = 370
+        val lunchBreakX = 650
+        val pieces = mutableListOf<OcrBoxPiece>()
+
+        // Header row (ordinal + time-bearing labels + both break headers)
+        pieces.add(OcrBoxPiece("DAY", 20, 60, 90, 88))
+        val headerLabels = listOf("1st 8:00", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th")
+        headerLabels.forEachIndexed { idx, lbl ->
+            val x = colXs[idx]
+            pieces.add(OcrBoxPiece(lbl, x - 30, 60, x + 30, 88))
+        }
+        pieces.add(OcrBoxPiece("FOOD BREAK", foodBreakX - 30, 60, foodBreakX + 30, 88))
+        pieces.add(OcrBoxPiece("LAUNCH", lunchBreakX - 30, 60, lunchBreakX + 30, 88))
+
+        // Monday–Saturday rows
+        val days = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY")
+        val mondayClasses = listOf("MATH 5A", "ENG 5B", "COMP 3A", "SCI 4A", "ART 2B", "LIB 5A", "HINDI 4B", "GAMES 3B")
+        val verticalFood = listOf("F", "O", "O", "D", "B", "K")
+        val verticalLunch = listOf("L", "U", "N", "C", "H", "L")
+
+        days.forEachIndexed { dIdx, dayName ->
+            val y = 140 + dIdx * 70
+            pieces.add(OcrBoxPiece(dayName, 20, y, 110, y + 32))
+            // Vertical letters inside both break columns (must NOT leak into Period 3, 5, 6, or 7!)
+            pieces.add(OcrBoxPiece(verticalFood[dIdx], foodBreakX - 10, y, foodBreakX + 10, y + 32))
+            pieces.add(OcrBoxPiece(verticalLunch[dIdx], lunchBreakX - 10, y, lunchBreakX + 10, y + 32))
+
+            mondayClasses.forEachIndexed { pIdx, text ->
+                val x = colXs[pIdx]
+                val cellText = if (dIdx == 0) text else "SUB${dIdx + 1} ${pIdx + 1}A"
+                pieces.add(OcrBoxPiece(cellText, x - 35, y, x + 35, y + 32))
+            }
+        }
+
+        val ttResult = TimetableGridParser.parseOcrPieces(pieces)
+        assertTrue("Expected multi-break timetable OCR to succeed: ${ttResult.errorMessage}", ttResult.success)
+        assertEquals(mondayClasses, ttResult.grid["1"])
+        assertTrue(ttResult.rawOcrLines.isNotEmpty())
+
+        // Also verify pasted text with 2 break columns skips both Food Break and Lunch cleanly
+        val pastedTwoBreaks = """
+            DAY | I | II | FOOD BREAK | III | IV | LUNCH | V | VI | VII | VIII
+            Monday | MATH 5A | ENG 5B | FOOD | COMP 3A | SCI 4A | LUNCH | ART 2B | LIB 5A | HINDI 4B | GAMES 3B
+        """.trimIndent()
+        val pastedResult = TimetableGridParser.parsePastedText(pastedTwoBreaks)
+        assertTrue(pastedResult.success)
+        assertEquals(mondayClasses, pastedResult.grid["1"])
+
+        // 2. Bell Timings OCR: tightly spaced table header directly above Period 1 + "1." serial dot + OCR ';' + Food/Launch breaks
+        val bellPieces = listOf(
+            // Tight header sitting directly above Period 1 (must NOT swallow Period 1!)
+            OcrTextPiece("S.NO", left = 10, top = 60, bottom = 84, right = 60),
+            OcrTextPiece("PERIOD", left = 80, top = 60, bottom = 84, right = 180),
+            OcrTextPiece("TIMING", left = 220, top = 60, bottom = 84, right = 360),
+
+            // Assembly + Periods 1..8 with varied formats & Food Break + Launch Break
+            OcrTextPiece("Assembly", left = 80, top = 92, bottom = 114, right = 175),
+            OcrTextPiece("07:30 - 07:50", left = 220, top = 92, bottom = 114, right = 360),
+
+            // Period 1 with "1." serial number + ";" OCR typo (previously broken by TIME_TOKEN_REGEX & header merge!)
+            OcrTextPiece("1.", left = 10, top = 122, bottom = 144, right = 36),
+            OcrTextPiece("1st Period", left = 80, top = 122, bottom = 144, right = 180),
+            OcrTextPiece("07;50 - 08;30", left = 220, top = 122, bottom = 144, right = 360),
+
+            OcrTextPiece("2.", left = 10, top = 152, bottom = 174, right = 36),
+            OcrTextPiece("II Period", left = 80, top = 152, bottom = 174, right = 180),
+            OcrTextPiece("08:30 - 09:10", left = 220, top = 152, bottom = 174, right = 360),
+
+            OcrTextPiece("Food Break", left = 80, top = 182, bottom = 204, right = 185),
+            OcrTextPiece("09:10 - 09:20", left = 220, top = 182, bottom = 204, right = 360),
+
+            OcrTextPiece("3.", left = 10, top = 212, bottom = 234, right = 36),
+            OcrTextPiece("Period 3", left = 80, top = 212, bottom = 234, right = 180),
+            OcrTextPiece("09:20 - 10:00", left = 220, top = 212, bottom = 234, right = 360),
+
+            OcrTextPiece("4.", left = 10, top = 242, bottom = 264, right = 36),
+            OcrTextPiece("Fourth Period", left = 80, top = 242, bottom = 264, right = 195),
+            OcrTextPiece("10:00 - 10:40", left = 220, top = 242, bottom = 264, right = 360),
+
+            OcrTextPiece("Launch Break", left = 80, top = 272, bottom = 294, right = 195),
+            OcrTextPiece("10:40 - 11:10", left = 220, top = 272, bottom = 294, right = 360),
+
+            OcrTextPiece("5.", left = 10, top = 302, bottom = 324, right = 36),
+            OcrTextPiece("V", left = 80, top = 302, bottom = 324, right = 110),
+            OcrTextPiece("11:10 - 11:50", left = 220, top = 302, bottom = 324, right = 360),
+
+            OcrTextPiece("6.", left = 10, top = 332, bottom = 354, right = 36),
+            OcrTextPiece("P-6", left = 80, top = 332, bottom = 354, right = 120),
+            OcrTextPiece("11:50 - 12:30", left = 220, top = 332, bottom = 354, right = 360),
+
+            // Right-side label format
+            OcrTextPiece("12:30 - 01:10", left = 80, top = 362, bottom = 384, right = 210),
+            OcrTextPiece("7th Period", left = 230, top = 362, bottom = 384, right = 330),
+
+            OcrTextPiece("8.", left = 10, top = 392, bottom = 414, right = 36),
+            OcrTextPiece("01:10 - 01:50", left = 220, top = 392, bottom = 414, right = 360)
+        )
+
+        val bellResult = BellNoticeParser.parseOcrPieces(bellPieces)
+        assertTrue("Expected bell OCR to succeed: ${bellResult.errorMessage}", bellResult.success)
+        assertTrue(bellResult.rawOcrLines.isNotEmpty())
+        val periodIndices = bellResult.slots.mapNotNull { it.k }.sorted()
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7), periodIndices)
+        // Period I start must be 07:50 (470 min), NOT skipped!
+        assertEquals(7 * 60 + 50, bellResult.slots.first { it.k == 0 }.s)
+        // Both Food Break and Recess/Lunch breaks captured
+        assertEquals(2, bellResult.slots.count { it.t == SlotType.RECESS })
+
+        // 3. Smart Period 1 recovery when Period 1's label is completely smudged/missing before Period 2
+        val smudgedP1Text = """
+            07:50 - 08:30
+            2. 08:30 - 09:10
+            3. 09:10 - 09:50
+            4. 09:50 - 10:30
+            Recess 10:30 - 11:00
+            5. 11:00 - 11:40
+            6. 11:40 - 12:20
+            7. 12:20 - 01:00
+            8. 01:00 - 01:40
+        """.trimIndent()
+        val recovered = BellNoticeParser.parseRawText(smudgedP1Text)
+        assertTrue(recovered.success)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7), recovered.slots.mapNotNull { it.k }.sorted())
+        assertEquals(7 * 60 + 50, recovered.slots.first { it.k == 0 }.s)
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

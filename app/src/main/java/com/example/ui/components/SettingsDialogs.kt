@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -63,6 +67,8 @@ import com.example.domain.BellNoticeParser
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.model.BellSlot
+import com.example.model.DefaultSeedData
+import com.example.model.SlotType
 import com.example.ui.theme.BusYellow
 import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.NavyHero
@@ -853,17 +859,55 @@ fun ParsedBellReviewDialog(
     onSaveAndActivate: (presetName: String, slots: List<BellSlot>) -> Unit,
     onSavePresetOnly: (presetName: String, slots: List<BellSlot>) -> Unit
 ) {
+    val context = LocalContext.current
     var presetName by remember(result) { mutableStateOf(result.suggestedPresetName) }
+    var editableSlots by remember(result) { mutableStateOf(result.slots.sortedBy { it.s }) }
+    var showRawOcr by remember(result) { mutableStateOf(false) }
+
+    val missingPeriodIndices = remember(editableSlots) {
+        (0..7).filter { pIdx -> editableSlots.none { it.k == pIdx } }
+    }
+
+    fun addMissingPeriod(periodIdx: Int) {
+        val periodDurations = editableSlots
+            .filter { it.t == SlotType.PERIOD }
+            .map { (it.e - it.s).coerceIn(20, 60) }
+            .sorted()
+        val typicalDur = if (periodDurations.isNotEmpty()) periodDurations[periodDurations.size / 2] else 40
+        val nextPeriod = editableSlots.firstOrNull { (it.k ?: -1) > periodIdx }
+        val prevPeriod = editableSlots.lastOrNull { (it.k ?: -1) in 0 until periodIdx }
+        val (startMin, endMin) = when {
+            nextPeriod != null && prevPeriod == null -> {
+                val e = nextPeriod.s
+                val s = (e - typicalDur).coerceAtLeast(6 * 60)
+                s to e
+            }
+            prevPeriod != null -> {
+                val s = prevPeriod.e
+                val e = (s + typicalDur).coerceAtMost(23 * 60 + 55)
+                s to e
+            }
+            else -> (8 * 60) to (8 * 60 + typicalDur)
+        }
+        val newSlot = BellSlot(
+            n = DefaultSeedData.ROMAN_PERIODS[periodIdx],
+            t = SlotType.PERIOD,
+            k = periodIdx,
+            s = startMin,
+            e = endMin
+        )
+        editableSlots = (editableSlots + newSlot).sortedBy { it.s }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Review detected timings (${result.slots.size} slots)") },
+        title = { Text("Review detected timings (${editableSlots.size} slots)") },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp)
+                    .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState())
             ) {
                 OutlinedTextField(
@@ -876,6 +920,30 @@ fun ParsedBellReviewDialog(
                         .testTag("parsed_preset_name_input")
                 )
 
+                // Quick shortcut if any period (like Period I) was missing from a blurry notice
+                if (missingPeriodIndices.isNotEmpty()) {
+                    val firstMissing = missingPeriodIndices.first()
+                    val roman = DefaultSeedData.ROMAN_PERIODS[firstMissing]
+                    OutlinedButton(
+                        onClick = { addMissingPeriod(firstMissing) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("parsed_add_missing_period_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add missing Period $roman")
+                    }
+                }
+
+                Text(
+                    text = "Tap any slot time to adjust its start time (duration preserved).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -883,12 +951,31 @@ fun ParsedBellReviewDialog(
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        result.slots.forEach { slot ->
+                        editableSlots.forEachIndexed { idx, slot ->
                             val dur = (slot.e - slot.s).coerceAtLeast(1)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, min ->
+                                                val newStart = hour * 60 + min
+                                                val newEnd = (newStart + dur).coerceAtMost(23 * 60 + 59)
+                                                if (newEnd > newStart) {
+                                                    val updated = editableSlots.toMutableList()
+                                                    updated[idx] = slot.copy(s = newStart, e = newEnd)
+                                                    editableSlots = updated.sortedBy { it.s }
+                                                }
+                                            },
+                                            slot.s / 60,
+                                            slot.s % 60,
+                                            use24h
+                                        ).show()
+                                    }
+                                    .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -903,6 +990,21 @@ fun ParsedBellReviewDialog(
                                     style = TabularClockStyle,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                if (editableSlots.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            editableSlots = editableSlots.filterIndexed { i, _ -> i != idx }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Remove ${ScheduleEngine.slotDisplayName(slot)}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -915,41 +1017,104 @@ fun ParsedBellReviewDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
-            }
-        },
-        confirmButton = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                Button(
-                    onClick = {
-                        val name = presetName.trim().ifEmpty { result.suggestedPresetName }
-                        onSaveAndActivate(name, result.slots)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BusYellow,
-                        contentColor = BusYellowDarkInk
-                    ),
-                    modifier = Modifier.testTag("parsed_save_and_activate_button")
-                ) {
-                    Text("Save & use for all days", fontWeight = FontWeight.Bold)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    TextButton(
-                        onClick = {
-                            val name = presetName.trim().ifEmpty { result.suggestedPresetName }
-                            onSavePresetOnly(name, result.slots)
-                        },
-                        modifier = Modifier.testTag("parsed_save_preset_only_button")
+
+                if (result.rawOcrLines.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save preset only")
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showRawOcr = !showRawOcr }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("parsed_bell_raw_ocr_toggle"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "View detected OCR text (${result.rawOcrLines.size} lines)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Icon(
+                                    imageVector = if (showRawOcr) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (showRawOcr) "Hide detected OCR text" else "Show detected OCR text"
+                                )
+                            }
+                            if (showRawOcr) {
+                                HorizontalDivider()
+                                Text(
+                                    text = result.rawOcrLines.joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                        .testTag("parsed_bell_raw_ocr_text")
+                                )
+                            }
+                        }
                     }
                 }
             }
         },
-        dismissButton = {}
+        confirmButton = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button(
+                    onClick = {
+                        val name = presetName.trim().ifEmpty { result.suggestedPresetName }
+                        onSaveAndActivate(name, editableSlots)
+                    },
+                    enabled = editableSlots.isNotEmpty(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BusYellow,
+                        contentColor = BusYellowDarkInk
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("parsed_save_and_activate_button")
+                ) {
+                    Text("Save & use for all days", fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val name = presetName.trim().ifEmpty { result.suggestedPresetName }
+                            onSavePresetOnly(name, editableSlots)
+                        },
+                        enabled = editableSlots.isNotEmpty(),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("parsed_save_preset_only_button")
+                    ) {
+                        Text("Save preset")
+                    }
+                }
+            }
+        },
+        dismissButton = null
     )
 }
 

@@ -24,6 +24,15 @@ import androidx.activity.viewModels
 import androidx.core.content.FileProvider
 import java.io.File
 import java.time.LocalDate
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +86,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -506,44 +516,15 @@ private fun PeriodTimerAppShell(
         }
     }
 
-    when (val gate = onboardingGateState) {
-        OnboardingGateState.Loading -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(NavyHero),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = BusYellow,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.size(76.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.NotificationsActive,
-                                contentDescription = stringResource(R.string.app_name),
-                                tint = NavyHero,
-                                modifier = Modifier.size(38.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f)
-                    )
-                }
-            }
-        }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NavyHero)
+    ) {
+        when (val gate = onboardingGateState) {
+            OnboardingGateState.Loading -> Unit
 
-        is OnboardingGateState.ShowWizard -> {
+            is OnboardingGateState.ShowWizard -> {
             OnboardingWizardScreen(
                 appData = appData,
                 wizardState = onboardingWizardState,
@@ -872,6 +853,66 @@ private fun PeriodTimerAppShell(
                 }
             }
         }
+            }
+        }
+        }
+
+        // Smooth branded launch splash overlay that fades out with a subtle bell scale once data is ready
+        AnimatedVisibility(
+            visible = onboardingGateState is OnboardingGateState.Loading,
+            exit = fadeOut(
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            ) + scaleOut(
+                targetScale = 1.08f,
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            ),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val pulseTransition = rememberInfiniteTransition(label = "launch_bell_pulse")
+            val bellScale by pulseTransition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.05f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "launch_bell_scale"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(NavyHero)
+                    .testTag("launch_splash_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = BusYellow,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(76.dp)
+                            .scale(bellScale)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = stringResource(R.string.app_name),
+                                tint = NavyHero,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.92f)
+                    )
+                }
             }
         }
     }
