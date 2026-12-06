@@ -1,4 +1,4 @@
 {
   "stableReleaseNumber": 19,
-  "stableNotes": "Fix immediate startup and reinstall crash from v2.0.18 R8 release optimization (ML Kit and WorkManager startup constructors) and enable dual-channel v1 Debug / v2 Normal updates"
+  "stableNotes": ""
 }
