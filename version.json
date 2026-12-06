@@ -1,11 +1,11 @@
 {
   "channel": "stable",
-  "versionCode": 19,
-  "versionName": "2.0.19",
-  "tagName": "v2.0.19",
-  "apkFileName": "PeriodTimer-v2.0.19.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.19/PeriodTimer-v2.0.19.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.19",
-  "releaseNotes": "Fix immediate startup and reinstall crash from v2.0.18 R8 release optimization (ML Kit and WorkManager startup constructors) and enable dual-channel v1 Debug / v2 Normal updates",
+  "versionCode": 20,
+  "versionName": "2.0.20",
+  "tagName": "v2.0.20",
+  "apkFileName": "PeriodTimer-v2.0.20.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.20/PeriodTimer-v2.0.20.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.20",
+  "releaseNotes": "Major OCR upgrade for sideways & tilted timetable photos (all 8 periods + smart school typo cleanup), optional teacher name in setup, Quick Column Shift, Crop & Rotate, Snack/Food Break toggle, and Firebase AI Vision Release/CI fixes",
   "publishedAt": "2026-12-06"
 }

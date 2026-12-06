@@ -1,5 +1,5 @@
 {
   "stableReleaseNumber": 20,
-  "alsoBuildDebug": true,
-  "stableNotes": "Major OCR upgrade for sideways & tilted timetable photos (all 8 periods + smart school typo cleanup), optional teacher name in setup, Quick Column Shift, Crop & Rotate, Snack/Food Break toggle, and Firebase AI Vision Release/CI fixes"
+  "alsoBuildDebug": false,
+  "stableNotes": ""
 }
