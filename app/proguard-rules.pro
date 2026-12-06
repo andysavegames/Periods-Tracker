@@ -14,6 +14,10 @@
     public <init>();
     *;
 }
+-keep class com.google.firebase.provider.FirebaseInitProvider { *; }
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
 -keep class com.google.mlkit.common.internal.MlKitInitProvider { *; }
 -keep class com.google.mlkit.common.internal.MlKitComponentDiscoveryService { *; }
 -keep class * implements com.google.android.datatransport.runtime.backends.BackendFactory {

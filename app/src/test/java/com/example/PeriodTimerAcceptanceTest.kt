@@ -1741,10 +1741,23 @@ class PeriodTimerAcceptanceTest {
         assertNotNull("proguard-rules.pro must exist", proguardFile)
         val rules = proguardFile!!.readText()
         assertTrue(rules.contains("com.google.firebase.components.ComponentRegistrar"))
+        assertTrue(rules.contains("com.google.firebase.provider.FirebaseInitProvider"))
+        assertTrue(rules.contains("com.google.firebase.ai.**"))
+        assertTrue(rules.contains("com.google.firebase.appcheck.**"))
+        assertTrue(rules.contains("com.google.android.recaptcha.**"))
         assertTrue(rules.contains("androidx.room.RoomDatabase"))
         assertTrue(rules.contains("androidx.work.impl.WorkDatabase_Impl"))
         assertTrue(rules.contains("androidx.versionedparcelable.VersionedParcelable"))
         assertTrue(rules.contains("kotlin.reflect.jvm.internal.ReflectionFactoryImpl"))
+
+        val keepXml = listOf(
+            java.io.File("src/main/res/raw/keep.xml"),
+            java.io.File("app/src/main/res/raw/keep.xml")
+        ).firstOrNull { it.exists() }
+        assertNotNull("res/raw/keep.xml must exist to protect dynamic Firebase/reCAPTCHA resources under shrinkResources", keepXml)
+        val keepText = keepXml!!.readText()
+        assertTrue(keepText.contains("@string/recaptcha_site_key"))
+        assertTrue(keepText.contains("@string/google_app_id"))
     }
 
     @Test

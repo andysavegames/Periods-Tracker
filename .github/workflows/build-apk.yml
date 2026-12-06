@@ -178,18 +178,40 @@ jobs:
 
       - name: Prepare Firebase configuration (google-services.json)
         env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            echo "Decoding GOOGLE_SERVICES_JSON_BASE64 from GitHub Secrets..."
-            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n' | base64 --decode > app/google-services.json
-          fi
-          if [ -f app/google-services.json ]; then
-            echo "Firebase app/google-services.json is present."
-          else
-            echo "::warning::app/google-services.json is missing in this repo. Offline OCR will work, but AI Vision requires committing app/google-services.json or setting the GOOGLE_SERVICES_JSON_BASE64 GitHub Secret."
-          fi
+          python3 - <<'PY'
+          import base64, json, os, sys
+
+          raw_secret = (os.environ.get("GOOGLE_SERVICES_JSON") or "").strip()
+          b64_secret = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or "").strip()
+          secret_value = raw_secret or b64_secret
+          secret_name = "GOOGLE_SERVICES_JSON" if raw_secret else "GOOGLE_SERVICES_JSON_BASE64"
+
+          if secret_value:
+              if secret_value.startswith("{"):
+                  decoded_text = secret_value
+              else:
+                  compact = "".join(secret_value.split())
+                  decoded_text = base64.b64decode(compact).decode("utf-8")
+              parsed = json.loads(decoded_text)
+              if not isinstance(parsed, dict) or not parsed.get("client"):
+                  print(f"::error::{secret_name} is not a valid Firebase google-services.json payload.", file=sys.stderr)
+                  sys.exit(1)
+              with open("app/google-services.json", "w", encoding="utf-8") as f:
+                  json.dump(parsed, f, indent=2)
+                  f.write("\n")
+              print(f"Configured app/google-services.json from GitHub Secret {secret_name}.")
+          elif os.path.isfile("app/google-services.json"):
+              with open("app/google-services.json", "r", encoding="utf-8") as f:
+                  parsed = json.load(f)
+              project_id = parsed.get("project_info", {}).get("project_id", "")
+              print(f"Using repository app/google-services.json (project_id={project_id}).")
+          else:
+              print("::warning::app/google-services.json is missing in this repo and neither GOOGLE_SERVICES_JSON nor GOOGLE_SERVICES_JSON_BASE64 secret is set. Offline OCR will work, but AI Vision requires app/google-services.json.")
+          PY
 
       - name: Build v1 Debug APK (side-by-side Period Timer Debug)
         if: steps.plan.outputs.build_debug == 'true'
@@ -197,11 +219,19 @@ jobs:
           FIREBASE_APPCHECK_DEBUG_TOKEN: ${{ secrets.FIREBASE_APPCHECK_DEBUG_TOKEN }}
         run: |
           set -euo pipefail
+          restore_google_services() {
+            if [ -f /tmp/google-services.orig.json ]; then
+              mv /tmp/google-services.orig.json app/google-services.json
+            fi
+            rm -f app/src/debug/google-services.json
+          }
+          trap restore_google_services EXIT
           if [ -f app/google-services.json ]; then
+            cp app/google-services.json /tmp/google-services.orig.json
             mkdir -p app/src/debug
             python3 - <<'PY'
           import copy, json
-          with open("app/google-services.json", "r", encoding="utf-8") as f:
+          with open("/tmp/google-services.orig.json", "r", encoding="utf-8") as f:
               cfg = json.load(f)
           clients = list(cfg.get("client", []))
           extra = []
@@ -216,11 +246,12 @@ jobs:
                   cloned["client_info"]["android_client_info"]["package_name"] = pkg + ".debug"
                   extra.append(cloned)
           cfg["client"] = clients + extra
-          with open("app/src/debug/google-services.json", "w", encoding="utf-8") as f:
-              json.dump(cfg, f, indent=2)
+          for target in ("app/google-services.json", "app/src/debug/google-services.json"):
+              with open(target, "w", encoding="utf-8") as f:
+                  json.dump(cfg, f, indent=2)
+                  f.write("\n")
           PY
           fi
-          trap 'rm -f app/src/debug/google-services.json' EXIT
           gradle assembleDebug \
             -PappVersionCode="${{ steps.plan.outputs.debug_code }}" \
             -PappVersionName="${{ steps.plan.outputs.debug_version }}" \
@@ -231,11 +262,16 @@ jobs:
           if [ -f app/google-services.json ]; then
             if grep -rq "google_app_id" app/build/generated/res/processDebugGoogleServices 2>/dev/null; then
               echo "Verified Firebase resources generated for v1 Debug APK."
+              echo "- **v1 Debug (${{ steps.plan.outputs.debug_tag }}) Firebase AI Vision:** Configured (\`google_app_id\` bundled)" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::warning::processDebugGoogleServices did not generate google_app_id for .debug build."
+              echo "- **v1 Debug (${{ steps.plan.outputs.debug_tag }}) Firebase AI Vision:** Missing \`google_app_id\`" >> "$GITHUB_STEP_SUMMARY"
             fi
+          else
+            echo "- **v1 Debug (${{ steps.plan.outputs.debug_tag }}) Firebase AI Vision:** Skipped (set GitHub Secret \`GOOGLE_SERVICES_JSON\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
-          rm -f app/src/debug/google-services.json
+          restore_google_services
+          trap - EXIT
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/${{ steps.plan.outputs.debug_apk }}"
 
@@ -286,9 +322,13 @@ jobs:
           if [ -f app/google-services.json ]; then
             if grep -rq "google_app_id" app/build/generated/res/processReleaseGoogleServices 2>/dev/null; then
               echo "Verified Firebase resources generated for v2 Normal Release APK."
+              echo "- **v2 Normal Release (${{ steps.plan.outputs.stable_tag }}) Firebase AI Vision:** Configured (\`google_app_id\` + reCAPTCHA App Check bundled)" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::warning::processReleaseGoogleServices did not generate google_app_id for Release build."
+              echo "- **v2 Normal Release (${{ steps.plan.outputs.stable_tag }}) Firebase AI Vision:** Missing \`google_app_id\`" >> "$GITHUB_STEP_SUMMARY"
             fi
+          else
+            echo "- **v2 Normal Release (${{ steps.plan.outputs.stable_tag }}) Firebase AI Vision:** Skipped (set GitHub Secret \`GOOGLE_SERVICES_JSON\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/${{ steps.plan.outputs.stable_apk }}"

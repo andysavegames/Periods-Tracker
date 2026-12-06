@@ -166,7 +166,7 @@ object GeminiVisionScanner {
                 FirebaseApp.initializeApp(context)
             }
             if (FirebaseApp.getApps(context).isEmpty()) {
-                "AI Vision is not configured in this GitHub APK build because Firebase google-services.json was missing during CI. Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets (or use Offline OCR)."
+                "AI Vision needs Firebase google-services.json during the GitHub APK build. Paste app/google-services.json into GitHub Secret GOOGLE_SERVICES_JSON (or use Offline OCR)."
             } else {
                 null
             }
@@ -181,7 +181,7 @@ object GeminiVisionScanner {
         val lower = raw.lowercase(Locale.ROOT)
         return when {
             "default firebaseapp is not initialized" in lower ->
-                "AI Vision is not configured in this APK build (missing Firebase google-services.json during CI). Add GOOGLE_SERVICES_JSON_BASE64 to GitHub Secrets or use Offline OCR."
+                "AI Vision needs Firebase google-services.json during the GitHub APK build. Paste app/google-services.json into GitHub Secret GOOGLE_SERVICES_JSON (or use Offline OCR)."
             BuildConfig.DEBUG && ("app check" in lower || "403" in lower || "attestation" in lower || "permission" in lower) ->
                 "App Check blocked AI Vision on this v1 Debug test APK ($shortRaw). Use Offline OCR here, test AI Vision in the normal v2 Release APK, or add FIREBASE_APPCHECK_DEBUG_TOKEN in GitHub Secrets."
             else -> "AI Vision scan failed: $shortRaw"

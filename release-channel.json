@@ -1,5 +1,5 @@
 {
-  "stableReleaseNumber": 19,
+  "stableReleaseNumber": 20,
   "alsoBuildDebug": true,
-  "stableNotes": "Upgrade weekly timetable & bell notice scanning with table-grid detection, auto-rotate, Quick Crop & Rotate fallback, optional AI Vision scan, and Snack/Food Break toggle (default off)"
+  "stableNotes": "Major OCR upgrade for sideways & tilted timetable photos (all 8 periods + smart school typo cleanup), optional teacher name in setup, Quick Column Shift, Crop & Rotate, Snack/Food Break toggle, and Firebase AI Vision Release/CI fixes"
 }
