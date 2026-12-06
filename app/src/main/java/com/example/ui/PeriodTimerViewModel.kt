@@ -45,6 +45,7 @@ import com.example.domain.SpreadsheetImporter
 import com.example.domain.TimetableGridOcrScanner
 import com.example.domain.TimetableGridParseResult
 import com.example.domain.TimetableGridParser
+import com.example.domain.UpdateChannel
 import com.example.domain.UpdateCheckResult
 import com.example.domain.UpdateDownloadState
 import com.example.model.AppData
@@ -259,7 +260,8 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         GitHubUpdateChecker.checkLatestRelease(
                             rawRepoInput = repoSlug,
                             currentVersionName = BuildConfig.VERSION_NAME,
-                            currentVersionCode = BuildConfig.VERSION_CODE
+                            currentVersionCode = BuildConfig.VERSION_CODE,
+                            channel = UpdateChannel.fromId(BuildConfig.UPDATE_CHANNEL)
                         )
                     }.getOrNull()
                     if (autoResult != null) {
@@ -1073,7 +1075,8 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                     GitHubUpdateChecker.checkLatestRelease(
                         rawRepoInput = repoSlug,
                         currentVersionName = BuildConfig.VERSION_NAME,
-                        currentVersionCode = BuildConfig.VERSION_CODE
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        channel = UpdateChannel.fromId(BuildConfig.UPDATE_CHANNEL)
                     )
                 }
                 _updateCheckResult.value = result

@@ -3,6 +3,7 @@ package com.example.alerts
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.TimetableRepository
@@ -13,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
+
+private const val RECEIVER_LOG_TAG = "PeriodTimerReceiver"
 
 /**
  * Receives exact slot-start / pre-end alarms and slot-boundary UI refresh triggers.
@@ -64,6 +67,8 @@ class PeriodAlertReceiver : BroadcastReceiver() {
                 NotificationHelper.updateOngoingNotification(appContext, data, now)
                 PeriodWidgetUpdater.updateAllWidgets(appContext, data, now)
                 AlertScheduler.rescheduleAlerts(appContext, data, now)
+            } catch (t: Throwable) {
+                Log.e(RECEIVER_LOG_TAG, "PeriodAlertReceiver sync failed", t)
             } finally {
                 pendingResult.finish()
             }
@@ -84,6 +89,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val repo = TimetableRepository(appContext)
                 val updated = repo.toggleMuteForDate(LocalDate.now())
                 AlertScheduler.syncAllSystemSurfaces(appContext, updated, LocalDateTime.now())
+            } catch (t: Throwable) {
+                Log.e(RECEIVER_LOG_TAG, "NotificationActionReceiver failed", t)
             } finally {
                 pendingResult.finish()
             }
@@ -111,6 +118,8 @@ class BootAndTimeReceiver : BroadcastReceiver() {
                 val repo = TimetableRepository(appContext)
                 val data = repo.getSnapshot()
                 AlertScheduler.syncAllSystemSurfaces(appContext, data, LocalDateTime.now())
+            } catch (t: Throwable) {
+                Log.e(RECEIVER_LOG_TAG, "BootAndTimeReceiver sync failed", t)
             } finally {
                 pendingResult.finish()
             }

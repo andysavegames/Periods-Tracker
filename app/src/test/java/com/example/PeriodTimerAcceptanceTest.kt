@@ -39,6 +39,7 @@ import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
 import com.example.domain.SyllabusSyncEngine
 import com.example.domain.TimetableGridParser
+import com.example.domain.UpdateChannel
 import com.example.domain.UpdateCheckResult
 import com.example.domain.UpdateDownloadState
 import com.example.model.AppData
@@ -1605,6 +1606,131 @@ class PeriodTimerAcceptanceTest {
         assertTrue(recovered.success)
         assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7), recovered.slots.mapNotNull { it.k }.sorted())
         assertEquals(7 * 60 + 50, recovered.slots.first { it.k == 0 }.s)
+    }
+
+    @Test
+    fun check26_dualChannelReleaseIsolation_v1DebugAndV2Stable() {
+        // 1. Channel resolution & separate root manifest URLs
+        assertEquals(UpdateChannel.DEBUG, UpdateChannel.fromId("debug"))
+        assertEquals(UpdateChannel.STABLE, UpdateChannel.fromId("stable"))
+        assertEquals(UpdateChannel.STABLE, UpdateChannel.fromId(null))
+
+        assertEquals(
+            "https://raw.githubusercontent.com/andysavegames/Periods-Tracker/main/version-debug.json",
+            GitHubUpdateChecker.buildRawVersionJsonUrl("andysavegames/Periods-Tracker", "main", UpdateChannel.DEBUG)
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/andysavegames/Periods-Tracker/main/version.json",
+            GitHubUpdateChecker.buildRawVersionJsonUrl("andysavegames/Periods-Tracker", "main", UpdateChannel.STABLE)
+        )
+
+        // 2. Parse v1 Debug manifest vs v2 Stable manifest
+        val debugManifestJson = """
+            {
+              "channel": "debug",
+              "versionCode": 2,
+              "versionName": "1.0.2",
+              "tagName": "v1.0.2",
+              "apkFileName": "PeriodTimer-Debug-v1.0.2.apk",
+              "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.2/PeriodTimer-Debug-v1.0.2.apk",
+              "releaseNotes": "feat: test multi-break OCR"
+            }
+        """.trimIndent()
+        val parsedDebug = GitHubUpdateChecker.parseVersionManifestJson(
+            debugManifestJson,
+            "andysavegames/Periods-Tracker",
+            UpdateChannel.DEBUG
+        ).getOrThrow()
+        assertEquals(UpdateChannel.DEBUG, parsedDebug.channel)
+        assertEquals("v1.0.2", parsedDebug.tagName)
+        assertEquals("Period Timer Debug v1.0.2", parsedDebug.title)
+        assertEquals("version-debug.json", parsedDebug.sourceLabel)
+        assertTrue(GitHubUpdateChecker.isRemoteNewer("1.0.1", 1, parsedDebug.tagName, parsedDebug.remoteVersionCode))
+        assertFalse(GitHubUpdateChecker.isRemoteNewer("1.0.2", 2, parsedDebug.tagName, parsedDebug.remoteVersionCode))
+
+        // 3. GitHub /releases list filtering isolates pre-releases (v1 Debug) from stable releases (v2 Normal)
+        val releasesListJson = """
+            [
+              {
+                "tag_name": "v1.0.3",
+                "name": "Period Timer Debug v1.0.3",
+                "prerelease": true,
+                "draft": false,
+                "html_url": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.3",
+                "assets": [
+                  {
+                    "name": "PeriodTimer-Debug-v1.0.3.apk",
+                    "browser_download_url": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.3/PeriodTimer-Debug-v1.0.3.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v2.0.18",
+                "name": "Period Timer v2.0.18",
+                "prerelease": false,
+                "draft": false,
+                "html_url": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.18",
+                "assets": [
+                  {
+                    "name": "PeriodTimer-v2.0.18.apk",
+                    "browser_download_url": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.18/PeriodTimer-v2.0.18.apk"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val debugPick = GitHubUpdateChecker.parseReleasesListJson(releasesListJson, UpdateChannel.DEBUG).getOrThrow()
+        val stablePick = GitHubUpdateChecker.parseReleasesListJson(releasesListJson, UpdateChannel.STABLE).getOrThrow()
+        assertEquals("v1.0.3", debugPick.tagName)
+        assertEquals("PeriodTimer-Debug-v1.0.3.apk", debugPick.apkFileName)
+        assertEquals("v2.0.18", stablePick.tagName)
+        assertEquals("PeriodTimer-v2.0.18.apk", stablePick.apkFileName)
+    }
+
+    @Test
+    fun check27_startupSerializationAndR8KeepRulesGuard() {
+        // 1. Verify SharedMoshi cleanly round-trips startup stores
+        val json = com.example.data.SharedMoshi.appDataAdapter.toJson(defaultData)
+        val restored = com.example.data.SharedMoshi.appDataAdapter.fromJson(json)
+        assertEquals(defaultData, restored)
+
+        val draftState = com.example.data.NotesDraftStoreState()
+        val draftRestored = com.example.data.SharedMoshi.notesDraftAdapter.fromJson(
+            com.example.data.SharedMoshi.notesDraftAdapter.toJson(draftState)
+        )
+        assertEquals(draftState, draftRestored)
+
+        val backupCfg = com.example.data.AutoBackupConfig()
+        val backupRestored = com.example.data.SharedMoshi.autoBackupConfigAdapter.fromJson(
+            com.example.data.SharedMoshi.autoBackupConfigAdapter.toJson(backupCfg)
+        )
+        assertEquals(backupCfg, backupRestored)
+
+        // 2. Verify reflective no-arg instantiation of ML Kit ComponentRegistrars & WorkDatabase_Impl
+        val reflectiveStartupClasses = listOf(
+            "com.google.mlkit.common.internal.CommonComponentRegistrar",
+            "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
+            "com.google.mlkit.vision.text.internal.TextRegistrar",
+            "androidx.work.impl.WorkDatabase_Impl"
+        )
+        reflectiveStartupClasses.forEach { className ->
+            val cls = Class.forName(className)
+            val ctor = cls.getDeclaredConstructor()
+            assertNotNull("Expected no-arg constructor on $className", ctor)
+        }
+
+        // 3. Guard that proguard-rules.pro explicitly keeps constructors stripped by R8 Full Mode in v2.0.18
+        val proguardFile = listOf(
+            java.io.File("proguard-rules.pro"),
+            java.io.File("app/proguard-rules.pro")
+        ).firstOrNull { it.exists() }
+        assertNotNull("proguard-rules.pro must exist", proguardFile)
+        val rules = proguardFile!!.readText()
+        assertTrue(rules.contains("com.google.firebase.components.ComponentRegistrar"))
+        assertTrue(rules.contains("androidx.room.RoomDatabase"))
+        assertTrue(rules.contains("androidx.work.impl.WorkDatabase_Impl"))
+        assertTrue(rules.contains("androidx.versionedparcelable.VersionedParcelable"))
+        assertTrue(rules.contains("kotlin.reflect.jvm.internal.ReflectionFactoryImpl"))
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

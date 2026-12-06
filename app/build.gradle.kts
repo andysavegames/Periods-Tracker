@@ -19,6 +19,14 @@ android {
     versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
     versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.0"
 
+    val updateChannelProp = (project.findProperty("updateChannel") as? String)
+      ?.trim()
+      ?.lowercase()
+      ?.takeIf { it == "debug" || it == "stable" }
+      ?: "stable"
+    buildConfigField("String", "UPDATE_CHANNEL", "\"$updateChannelProp\"")
+    manifestPlaceholders["appLabel"] = "@string/app_name"
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -51,6 +59,11 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      val debugIdSuffix = (project.findProperty("debugAppIdSuffix") as? String)?.trim().orEmpty()
+      if (debugIdSuffix.isNotEmpty()) {
+        applicationIdSuffix = debugIdSuffix
+        manifestPlaceholders["appLabel"] = "Period Timer Debug"
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

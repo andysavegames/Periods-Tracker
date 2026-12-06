@@ -126,6 +126,7 @@ import com.example.ui.screens.SettingsGroup
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WeekScreen
 import com.example.ui.theme.BusYellow
+import com.example.ui.theme.BusYellowDarkInk
 import com.example.ui.theme.NavyHero
 import com.example.ui.theme.PeriodTimerTheme
 import com.example.ui.theme.TabularClockStyle
@@ -1053,14 +1054,36 @@ private fun PeriodTimerTopHeader(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = teacherName.ifBlank { "Period Timer" },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = androidx.compose.ui.graphics.Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("header_teacher_title")
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = teacherName.ifBlank { "Period Timer" },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("header_teacher_title")
+                    )
+                    if (BuildConfig.UPDATE_CHANNEL.equals("debug", ignoreCase = true)) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = BusYellow,
+                            modifier = Modifier.testTag("header_debug_channel_badge")
+                        ) {
+                            Text(
+                                text = "DEBUG",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BusYellowDarkInk,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = dateText,
                     style = MaterialTheme.typography.bodySmall,

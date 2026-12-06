@@ -5,7 +5,23 @@ on:
     branches: [main]
     paths-ignore:
       - 'version.json'
+      - 'version-debug.json'
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel to build (debug = v1 side-by-side test app, stable = v2 normal app, both = v1 + v2)'
+        required: true
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - stable
+          - both
+      release_notes:
+        description: 'Optional custom release notes (defaults to latest commit message)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -13,16 +29,87 @@ permissions:
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
-    env:
-      VERSION_CODE: ${{ github.run_number }}
-      VERSION_NAME: 2.0.${{ github.run_number }}
-      RELEASE_TAG: v2.0.${{ github.run_number }}
-      APK_NAME: PeriodTimer-v2.0.${{ github.run_number }}.apk
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Determine release channel(s) and version numbers
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_CHANNEL: ${{ github.event.inputs.channel }}
+          CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          manual_channel = os.environ.get("MANUAL_CHANNEL", "").strip().lower()
+          custom_notes = os.environ.get("CUSTOM_NOTES", "").strip()
+
+          def read_json(path, default):
+              if os.path.exists(path):
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          return json.load(f)
+                  except Exception:
+                      pass
+              return default
+
+          stable_manifest = read_json("version.json", {"versionCode": 17})
+          debug_manifest = read_json("version-debug.json", {"versionCode": 0})
+          channel_cfg = read_json(
+              "release-channel.json",
+              {"stableReleaseNumber": int(stable_manifest.get("versionCode", 17)), "stableNotes": ""},
+          )
+
+          published_stable_code = int(stable_manifest.get("versionCode", 17) or 17)
+          requested_stable_code = int(channel_cfg.get("stableReleaseNumber", published_stable_code) or published_stable_code)
+          published_debug_code = int(debug_manifest.get("versionCode", 0) or 0)
+
+          build_debug = False
+          build_stable = False
+          next_debug_code = published_debug_code + 1
+          next_stable_code = max(published_stable_code, requested_stable_code)
+
+          if event_name == "workflow_dispatch":
+              if manual_channel in ("debug", "both"):
+                  build_debug = True
+              if manual_channel in ("stable", "both"):
+                  build_stable = True
+                  next_stable_code = max(published_stable_code + 1, requested_stable_code)
+          else:
+              # Push to main:
+              # - If release-channel.json stableReleaseNumber was bumped above version.json, publish Normal v2.
+              # - Otherwise publish Debug v1 pre-release for side-by-side feature testing.
+              if requested_stable_code > published_stable_code:
+                  build_stable = True
+                  next_stable_code = requested_stable_code
+                  if published_debug_code == 0:
+                      build_debug = True
+              else:
+                  build_debug = True
+
+          commit_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+          stable_notes = (custom_notes or (channel_cfg.get("stableNotes") or "").strip() or commit_msg).replace("\n", " ")
+          debug_notes = (custom_notes or commit_msg).replace("\n", " ")
+
+          print(f"build_debug={'true' if build_debug else 'false'}")
+          print(f"build_stable={'true' if build_stable else 'false'}")
+          print(f"debug_code={next_debug_code}")
+          print(f"debug_version=1.0.{next_debug_code}")
+          print(f"debug_tag=v1.0.{next_debug_code}")
+          print(f"debug_apk=PeriodTimer-Debug-v1.0.{next_debug_code}.apk")
+          print(f"stable_code={next_stable_code}")
+          print(f"stable_version=2.0.{next_stable_code}")
+          print(f"stable_tag=v2.0.{next_stable_code}")
+          print(f"stable_apk=PeriodTimer-v2.0.{next_stable_code}.apk")
+          print(f"debug_notes={debug_notes}")
+          print(f"stable_notes={stable_notes}")
+          PY
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -89,7 +176,47 @@ jobs:
         with:
           gradle-version: 9.3.1
 
-      - name: Build optimized release APK (upgrade-compatible signing)
+      - name: Build v1 Debug APK (side-by-side Period Timer Debug)
+        if: steps.plan.outputs.build_debug == 'true'
+        run: |
+          set -euo pipefail
+          gradle assembleDebug \
+            -PappVersionCode="${{ steps.plan.outputs.debug_code }}" \
+            -PappVersionName="${{ steps.plan.outputs.debug_version }}" \
+            -PdebugAppIdSuffix=".debug" \
+            -PupdateChannel="debug" \
+            --no-daemon
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/${{ steps.plan.outputs.debug_apk }}"
+
+      - name: Upload v1 Debug APK artifact
+        if: steps.plan.outputs.build_debug == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: period-timer-debug-apk-${{ steps.plan.outputs.debug_tag }}
+          path: dist/${{ steps.plan.outputs.debug_apk }}
+
+      - name: Publish v1 Debug Pre-release to GitHub Releases
+        if: steps.plan.outputs.build_debug == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.plan.outputs.debug_tag }}
+          APK: dist/${{ steps.plan.outputs.debug_apk }}
+          DEBUG_NOTES: ${{ steps.plan.outputs.debug_notes }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK}" --clobber
+          else
+            NOTES_BODY="${DEBUG_NOTES}"$'\n\n'"Side-by-side test build (Period Timer Debug, v1 series). Installs alongside your normal v2 Period Timer app without affecting your daily timetable."
+            gh release create "${TAG}" "${APK}" \
+              --title "Period Timer Debug ${TAG}" \
+              --notes "${NOTES_BODY}" \
+              --prerelease
+          fi
+
+      - name: Build v2 Normal optimized release APK (upgrade-compatible signing)
+        if: steps.plan.outputs.build_stable == 'true'
         run: |
           set -euo pipefail
           cp debug.keystore ci-release.keystore
@@ -102,63 +229,115 @@ jobs:
           STORE_PASSWORD="android" \
           KEY_PASSWORD="android" \
           gradle assembleRelease \
-            -PappVersionCode="${VERSION_CODE}" \
-            -PappVersionName="${VERSION_NAME}" \
+            -PappVersionCode="${{ steps.plan.outputs.stable_code }}" \
+            -PappVersionName="${{ steps.plan.outputs.stable_version }}" \
+            -PupdateChannel="stable" \
             --no-daemon
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          cp app/build/outputs/apk/release/app-release.apk "dist/${{ steps.plan.outputs.stable_apk }}"
 
-      - name: Upload APK build artifact
+      - name: Upload v2 Normal APK artifact
+        if: steps.plan.outputs.build_stable == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: period-timer-apk-${{ env.RELEASE_TAG }}
-          path: dist/${{ env.APK_NAME }}
+          name: period-timer-apk-${{ steps.plan.outputs.stable_tag }}
+          path: dist/${{ steps.plan.outputs.stable_apk }}
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish v2 Normal Release to GitHub Releases
+        if: steps.plan.outputs.build_stable == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.plan.outputs.stable_tag }}
+          APK: dist/${{ steps.plan.outputs.stable_apk }}
         run: |
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" "dist/${APK_NAME}" --clobber
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK}" --clobber
           else
-            gh release create "${RELEASE_TAG}" "dist/${APK_NAME}" \
-              --title "Period Timer ${RELEASE_TAG}" \
+            gh release create "${TAG}" "${APK}" \
+              --title "Period Timer ${TAG}" \
               --generate-notes \
               --latest
           fi
 
-      - name: Auto-update version.json manifest
+      - name: Auto-update version manifests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_DEBUG: ${{ steps.plan.outputs.build_debug }}
+          BUILD_STABLE: ${{ steps.plan.outputs.build_stable }}
+          DEBUG_CODE: ${{ steps.plan.outputs.debug_code }}
+          DEBUG_VERSION: ${{ steps.plan.outputs.debug_version }}
+          DEBUG_TAG: ${{ steps.plan.outputs.debug_tag }}
+          DEBUG_APK: ${{ steps.plan.outputs.debug_apk }}
+          DEBUG_NOTES: ${{ steps.plan.outputs.debug_notes }}
+          STABLE_CODE: ${{ steps.plan.outputs.stable_code }}
+          STABLE_VERSION: ${{ steps.plan.outputs.stable_version }}
+          STABLE_TAG: ${{ steps.plan.outputs.stable_tag }}
+          STABLE_APK: ${{ steps.plan.outputs.stable_apk }}
+          STABLE_NOTES: ${{ steps.plan.outputs.stable_notes }}
         run: |
           set -euo pipefail
-          COMMIT_MSG=$(git log -1 --pretty=%s | tr -d '\r\n')
           PUBLISHED_DATE=$(date -u +"%Y-%m-%d")
-          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${APK_NAME}"
-          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+          export PUBLISHED_DATE
 
-          python3 - "${VERSION_CODE}" "${VERSION_NAME}" "${RELEASE_TAG}" "${APK_NAME}" "${APK_URL}" "${RELEASE_URL}" "${COMMIT_MSG}" "${PUBLISHED_DATE}" <<'PY'
-          import json, sys
-          data = {
-              "versionCode": int(sys.argv[1]),
-              "versionName": sys.argv[2],
-              "tagName": sys.argv[3],
-              "apkFileName": sys.argv[4],
-              "apkUrl": sys.argv[5],
-              "releaseUrl": sys.argv[6],
-              "releaseNotes": sys.argv[7],
-              "publishedAt": sys.argv[8],
-          }
-          with open("version.json", "w", encoding="utf-8") as f:
-              json.dump(data, f, indent=2)
-              f.write("\n")
+          python3 - <<'PY'
+          import json, os
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pub_date = os.environ["PUBLISHED_DATE"]
+
+          if os.environ.get("BUILD_DEBUG") == "true":
+              tag = os.environ["DEBUG_TAG"]
+              apk_name = os.environ["DEBUG_APK"]
+              data = {
+                  "channel": "debug",
+                  "versionCode": int(os.environ["DEBUG_CODE"]),
+                  "versionName": os.environ["DEBUG_VERSION"],
+                  "tagName": tag,
+                  "apkFileName": apk_name,
+                  "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+                  "releaseUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+                  "releaseNotes": os.environ.get("DEBUG_NOTES", ""),
+                  "publishedAt": pub_date,
+              }
+              with open("version-debug.json", "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2)
+                  f.write("\n")
+
+          if os.environ.get("BUILD_STABLE") == "true":
+              tag = os.environ["STABLE_TAG"]
+              apk_name = os.environ["STABLE_APK"]
+              stable_code = int(os.environ["STABLE_CODE"])
+              data = {
+                  "channel": "stable",
+                  "versionCode": stable_code,
+                  "versionName": os.environ["STABLE_VERSION"],
+                  "tagName": tag,
+                  "apkFileName": apk_name,
+                  "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+                  "releaseUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+                  "releaseNotes": os.environ.get("STABLE_NOTES", ""),
+                  "publishedAt": pub_date,
+              }
+              with open("version.json", "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2)
+                  f.write("\n")
+              with open("release-channel.json", "w", encoding="utf-8") as f:
+                  json.dump({"stableReleaseNumber": stable_code, "stableNotes": ""}, f, indent=2)
+                  f.write("\n")
           PY
+
+          if [ "${BUILD_DEBUG}" = "true" ]; then
+            git add version-debug.json
+          fi
+          if [ "${BUILD_STABLE}" = "true" ]; then
+            git add version.json release-channel.json
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add version.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update version.json for ${RELEASE_TAG} [skip ci]"
+            git commit -m "chore: update release manifests [skip ci]"
             git pull --rebase origin main || true
             git push origin HEAD:main
           fi
