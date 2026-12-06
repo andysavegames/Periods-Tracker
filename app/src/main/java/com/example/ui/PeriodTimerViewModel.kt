@@ -191,6 +191,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     val onboardingWizardState: StateFlow<OnboardingWizardState> = _onboardingWizardState.asStateFlow()
 
     private var activeApkDownloadJob: Job? = null
+    private var syncSurfaceJob: Job? = null
     private var lastDownloadNotifUpdateMs: Long = 0L
 
     private var lastSyncedPhaseKey: String? = null
@@ -213,11 +214,14 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
-        // Initial onboarding check, migration & sync on app start
+        // Fast startup path: resolve onboarding gate & saved data on Dispatchers.IO first so UI renders immediately
         viewModelScope.launch {
-            val showOnboarding = repo.resolveShouldShowOnboardingOnLaunch()
-            repo.ensureDefaultPresetsMigrated()
-            val snapshot = repo.getSnapshot()
+            val (showOnboarding, snapshot) = withContext(Dispatchers.IO) {
+                val show = repo.resolveShouldShowOnboardingOnLaunch()
+                repo.ensureDefaultPresetsMigrated()
+                show to repo.getSnapshot()
+            }
+
             if (showOnboarding) {
                 _onboardingWizardState.value = OnboardingWizardState(
                     step = OnboardingStep.WELCOME,
@@ -229,40 +233,47 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             } else {
                 _onboardingGateState.value = OnboardingGateState.Completed
             }
-            syncSystemSurfaces(snapshot, LocalDateTime.now())
 
-            val ctx = getApplication<Application>().applicationContext
-            val cfg = autoBackupStore.getConfig()
-            AutoBackupManager.syncSchedule(ctx, cfg)
-            if (AutoBackupStore.isBackupDue(cfg, System.currentTimeMillis())) {
-                AutoBackupManager.runBackupNow(ctx, force = false)
-            }
-            _autoBackupFiles.value = withContext(Dispatchers.IO) {
-                AutoBackupManager.listSavedAutoBackups(ctx)
-            }
+            // Defer non-critical background work until after the first interactive frame is drawn
+            viewModelScope.launch(Dispatchers.IO) {
+                delay(450L)
+                AlertScheduler.syncAllSystemSurfaces(
+                    context = getApplication<Application>().applicationContext,
+                    data = snapshot,
+                    now = LocalDateTime.now(),
+                    forceRescheduleAlarms = false
+                )
 
-            if (!showOnboarding && snapshot.autoCheckUpdates) {
-                val repoSlug = DefaultSeedData.DEFAULT_GITHUB_REPO
-                val autoResult = runCatching {
-                    withContext(Dispatchers.IO) {
+                delay(1_100L)
+                val ctx = getApplication<Application>().applicationContext
+                val cfg = autoBackupStore.getConfig()
+                AutoBackupManager.syncSchedule(ctx, cfg)
+                if (AutoBackupStore.isBackupDue(cfg, System.currentTimeMillis())) {
+                    AutoBackupManager.runBackupNow(ctx, force = false)
+                }
+                _autoBackupFiles.value = AutoBackupManager.listSavedAutoBackups(ctx)
+
+                if (!showOnboarding && snapshot.autoCheckUpdates) {
+                    val repoSlug = DefaultSeedData.DEFAULT_GITHUB_REPO
+                    val autoResult = runCatching {
                         GitHubUpdateChecker.checkLatestRelease(
                             rawRepoInput = repoSlug,
                             currentVersionName = BuildConfig.VERSION_NAME,
                             currentVersionCode = BuildConfig.VERSION_CODE
                         )
-                    }
-                }.getOrNull()
-                if (autoResult != null) {
-                    if (autoResult !is UpdateCheckResult.Error) {
-                        _updateCheckResult.value = autoResult
-                    }
-                    if (GitHubUpdateChecker.shouldShowAutomaticPopup(
-                            autoCheckEnabled = snapshot.autoCheckUpdates,
-                            ignoredUpdateTag = snapshot.ignoredUpdateTag,
-                            result = autoResult
-                        )
-                    ) {
-                        _pendingUpdatePrompt.value = autoResult as UpdateCheckResult.UpdateAvailable
+                    }.getOrNull()
+                    if (autoResult != null) {
+                        if (autoResult !is UpdateCheckResult.Error) {
+                            _updateCheckResult.value = autoResult
+                        }
+                        if (GitHubUpdateChecker.shouldShowAutomaticPopup(
+                                autoCheckEnabled = snapshot.autoCheckUpdates,
+                                ignoredUpdateTag = snapshot.ignoredUpdateTag,
+                                result = autoResult
+                            )
+                        ) {
+                            _pendingUpdatePrompt.value = autoResult as UpdateCheckResult.UpdateAvailable
+                        }
                     }
                 }
             }
@@ -1576,16 +1587,28 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refreshSystemSurfacesNow() {
-        viewModelScope.launch {
-            syncSystemSurfaces(appData.value, LocalDateTime.now())
+        val currentData = appData.value
+        syncSystemSurfaces(currentData, LocalDateTime.now())
+        viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<Application>().applicationContext
-            _autoBackupFiles.value = withContext(Dispatchers.IO) {
-                AutoBackupManager.listSavedAutoBackups(ctx)
-            }
+            _autoBackupFiles.value = AutoBackupManager.listSavedAutoBackups(ctx)
         }
     }
 
-    private fun syncSystemSurfaces(data: AppData, now: LocalDateTime = LocalDateTime.now()) {
-        AlertScheduler.syncAllSystemSurfaces(getApplication<Application>().applicationContext, data, now)
+    private fun syncSystemSurfaces(
+        data: AppData,
+        now: LocalDateTime = LocalDateTime.now(),
+        forceRescheduleAlarms: Boolean = false
+    ) {
+        val ctx = getApplication<Application>().applicationContext
+        syncSurfaceJob?.cancel()
+        syncSurfaceJob = viewModelScope.launch(Dispatchers.IO) {
+            AlertScheduler.syncAllSystemSurfaces(
+                context = ctx,
+                data = data,
+                now = now,
+                forceRescheduleAlarms = forceRescheduleAlarms
+            )
+        }
     }
 }

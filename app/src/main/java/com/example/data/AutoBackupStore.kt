@@ -7,10 +7,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.BackupModule
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.time.ZoneId
@@ -97,10 +97,7 @@ data class AutoBackupRecord(
  */
 class AutoBackupStore(private val context: Context) {
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
-    private val adapter = moshi.adapter(AutoBackupConfig::class.java)
+    private val adapter get() = SharedMoshi.autoBackupConfigAdapter
 
     val configFlow: Flow<AutoBackupConfig> = context.autoBackupDataStore.data.map { prefs ->
         val raw = prefs[KEY_CONFIG_JSON]
@@ -109,7 +106,7 @@ class AutoBackupStore(private val context: Context) {
         } else {
             runCatching { adapter.fromJson(raw) }.getOrNull() ?: AutoBackupConfig()
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun getConfig(): AutoBackupConfig = configFlow.first()
 

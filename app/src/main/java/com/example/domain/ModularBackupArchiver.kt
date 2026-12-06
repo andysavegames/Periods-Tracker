@@ -1,12 +1,11 @@
 package com.example.domain
 
+import com.example.data.SharedMoshi
 import com.example.model.AppData
 import com.example.model.BellSlot
 import com.example.model.HolidayRange
 import com.example.model.SyllabusSubjectTrack
 import com.example.model.TopicEntry
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.time.LocalDate
@@ -159,16 +158,22 @@ object ModularBackupArchiver {
     const val FILE_NOTES_READABLE = "notes_readable.txt"
     const val FILE_HOLIDAYS_SETTINGS = "holidays_settings.json"
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
-
-    private val manifestAdapter = moshi.adapter(BackupManifest::class.java)
-    private val bellsAdapter = moshi.adapter(BellsBackupPayload::class.java)
-    private val timetableAdapter = moshi.adapter(TimetableBackupPayload::class.java)
-    private val notesAdapter = moshi.adapter(NotesBackupPayload::class.java)
-    private val holidaysSettingsAdapter = moshi.adapter(HolidaysSettingsBackupPayload::class.java)
-    private val legacyAppDataAdapter = moshi.adapter(AppData::class.java)
+    private val manifestAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(BackupManifest::class.java)
+    }
+    private val bellsAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(BellsBackupPayload::class.java)
+    }
+    private val timetableAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(TimetableBackupPayload::class.java)
+    }
+    private val notesAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(NotesBackupPayload::class.java)
+    }
+    private val holidaysSettingsAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(HolidaysSettingsBackupPayload::class.java)
+    }
+    private val legacyAppDataAdapter get() = SharedMoshi.appDataAdapter
 
     fun suggestedBackupZipFileName(exportDate: LocalDate = LocalDate.now()): String {
         return "PeriodTimer_Backup_${exportDate}.zip"

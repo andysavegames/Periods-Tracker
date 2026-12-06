@@ -1,7 +1,6 @@
 package com.example.domain
 
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import com.example.data.SharedMoshi
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -83,11 +82,12 @@ object GitHubUpdateChecker {
 
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
-    private val manifestAdapter = moshi.adapter(VersionManifestDto::class.java)
-    private val releaseAdapter = moshi.adapter(GitHubLatestReleaseDto::class.java)
+    private val manifestAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(VersionManifestDto::class.java)
+    }
+    private val releaseAdapter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedMoshi.instance.adapter(GitHubLatestReleaseDto::class.java)
+    }
 
     /**
      * Normalizes user input such as "https://github.com/user/repo", "github.com/user/repo.git",

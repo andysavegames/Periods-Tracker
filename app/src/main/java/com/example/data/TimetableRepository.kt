@@ -20,10 +20,10 @@ import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
 import com.example.model.HolidayRange
 import com.example.model.TopicEntry
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import java.time.LocalDate
@@ -32,10 +32,7 @@ private val Context.periodTimerDataStore: DataStore<Preferences> by preferencesD
 
 class TimetableRepository(private val context: Context) {
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
-    private val adapter = moshi.adapter(AppData::class.java)
+    private val adapter get() = SharedMoshi.appDataAdapter
 
     val appDataFlow: Flow<AppData> = context.periodTimerDataStore.data.map { prefs ->
         val raw = prefs[KEY_APP_DATA]
@@ -51,7 +48,7 @@ class TimetableRepository(private val context: Context) {
         } else {
             base
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun getSnapshot(): AppData = appDataFlow.first()
 

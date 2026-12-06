@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.domain.AlarmSyncFingerprint
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.widget.PeriodWidgetUpdater
@@ -19,8 +20,12 @@ object AlertScheduler {
 
     private const val PREFS_NAME = "period_timer_alarm_registry"
     private const val KEY_ALARM_IDS = "scheduled_alarm_ids"
+    private const val KEY_SYNC_FINGERPRINT = "scheduled_alarm_fingerprint_v1"
     private const val BOUNDARY_REQUEST_CODE = 990_001
     private const val DAILY_WORK_NAME = "period_timer_daily_reschedule"
+
+    @Volatile
+    private var dailyWorkerEnsured = false
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -31,9 +36,23 @@ object AlertScheduler {
         }
     }
 
-    fun syncAllSystemSurfaces(context: Context, data: AppData, now: LocalDateTime = LocalDateTime.now()) {
+    fun syncAllSystemSurfaces(
+        context: Context,
+        data: AppData,
+        now: LocalDateTime = LocalDateTime.now(),
+        forceRescheduleAlarms: Boolean = false
+    ) {
         NotificationHelper.ensureChannels(context)
-        rescheduleAlerts(context, data, now)
+
+        val useExact = canScheduleExactAlarms(context)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentFingerprint = AlarmSyncFingerprint.compute(data, now.toLocalDate(), useExact)
+        val previousFingerprint = prefs.getString(KEY_SYNC_FINGERPRINT, null)
+        if (AlarmSyncFingerprint.shouldRescheduleAlarms(previousFingerprint, currentFingerprint, forceRescheduleAlarms)) {
+            rescheduleAlerts(context, data, now)
+            prefs.edit().putString(KEY_SYNC_FINGERPRINT, currentFingerprint).apply()
+        }
+
         NotificationHelper.updateOngoingNotification(context, data, now)
         PeriodWidgetUpdater.updateAllWidgets(context, data, now)
         ensureDailySafetyNetWorker(context)
@@ -162,6 +181,7 @@ object AlertScheduler {
     }
 
     fun ensureDailySafetyNetWorker(context: Context) {
+        if (dailyWorkerEnsured) return
         val request = PeriodicWorkRequestBuilder<DailyRescheduleWorker>(1, TimeUnit.DAYS)
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -169,5 +189,6 @@ object AlertScheduler {
             ExistingPeriodicWorkPolicy.KEEP,
             request
         )
+        dailyWorkerEnsured = true
     }
 }

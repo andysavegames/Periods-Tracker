@@ -6,9 +6,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.time.ZoneId
@@ -113,10 +113,7 @@ data class NotesDraftStoreState(
  */
 class NotesDraftStore(private val context: Context) {
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
-    private val adapter = moshi.adapter(NotesDraftStoreState::class.java)
+    private val adapter get() = SharedMoshi.notesDraftAdapter
 
     val draftStateFlow: Flow<NotesDraftStoreState> = context.notesDraftDataStore.data.map { prefs ->
         val raw = prefs[KEY_DRAFTS_JSON]
@@ -125,7 +122,7 @@ class NotesDraftStore(private val context: Context) {
         } else {
             runCatching { adapter.fromJson(raw) }.getOrNull() ?: NotesDraftStoreState()
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
     private suspend fun updateDrafts(transform: (NotesDraftStoreState) -> NotesDraftStoreState) {
         context.notesDraftDataStore.edit { prefs ->

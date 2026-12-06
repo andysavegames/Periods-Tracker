@@ -11,6 +11,7 @@ import com.example.data.NotesDraftStore
 import com.example.data.NotesDraftStoreState
 import com.example.data.RecoverableNotesDraft
 import com.example.data.TimetableRepository
+import com.example.domain.AlarmSyncFingerprint
 import com.example.domain.ApkUpdateDownloader
 import com.example.domain.BackupModule
 import com.example.domain.BellNoticeParser
@@ -1440,6 +1441,38 @@ class PeriodTimerAcceptanceTest {
         assertTrue(GitHubUpdateChecker.isRemoteNewer("1.0.14", 14, "v2.0.15", 15))
         assertFalse(GitHubUpdateChecker.isRemoteNewer("2.0.15", 15, "v2.0.15", 15))
         assertTrue(GitHubUpdateChecker.isRemoteNewer("2.0.15", 15, "v2.0.16", 16))
+    }
+
+    @Test
+    fun check24_alarmSyncFingerprint_skipsRedundantReschedulesAndDetectsChanges() {
+        val day1 = LocalDate.of(2026, 12, 7)
+        val day2 = LocalDate.of(2026, 12, 8)
+
+        val fp1 = AlarmSyncFingerprint.compute(defaultData, day1, canScheduleExactAlarms = true)
+        val fp1Repeat = AlarmSyncFingerprint.compute(defaultData, day1, canScheduleExactAlarms = true)
+
+        // Identical schedule on same day skips AlarmManager storm
+        assertEquals(fp1, fp1Repeat)
+        assertFalse(AlarmSyncFingerprint.shouldRescheduleAlarms(fp1, fp1Repeat, force = false))
+        assertTrue(AlarmSyncFingerprint.shouldRescheduleAlarms(null, fp1, force = false))
+        assertTrue(AlarmSyncFingerprint.shouldRescheduleAlarms(fp1, fp1Repeat, force = true))
+
+        // Non-alarm UI changes (theme, teacher name) do NOT invalidate alarms
+        val uiOnlyChange = defaultData.copy(theme = "dark", teacher = "Ms. Roy")
+        assertEquals(fp1, AlarmSyncFingerprint.compute(uiOnlyChange, day1, canScheduleExactAlarms = true))
+
+        // Day rollover, exact-alarm permission change, mute toggle, lead time, or bell change MUST invalidate
+        assertFalse(fp1 == AlarmSyncFingerprint.compute(defaultData, day2, canScheduleExactAlarms = true))
+        assertFalse(fp1 == AlarmSyncFingerprint.compute(defaultData, day1, canScheduleExactAlarms = false))
+        assertFalse(fp1 == AlarmSyncFingerprint.compute(defaultData.copy(mutedDate = "2026-12-07"), day1, canScheduleExactAlarms = true))
+        assertFalse(fp1 == AlarmSyncFingerprint.compute(defaultData.copy(lead = 10), day1, canScheduleExactAlarms = true))
+        assertFalse(fp1 == AlarmSyncFingerprint.compute(defaultData.copy(activeProfile = DefaultSeedData.WINTER_PRESET_NAME), day1, canScheduleExactAlarms = true))
+        assertTrue(
+            AlarmSyncFingerprint.shouldRescheduleAlarms(
+                previousFingerprint = fp1,
+                currentFingerprint = AlarmSyncFingerprint.compute(defaultData, day2, canScheduleExactAlarms = true)
+            )
+        )
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

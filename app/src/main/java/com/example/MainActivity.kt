@@ -42,11 +42,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.CalendarViewWeek
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Today
@@ -125,7 +127,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        NotificationHelper.ensureChannels(applicationContext)
         handleIncomingIntent(intent)
 
         setContent {
@@ -197,16 +198,21 @@ private fun PeriodTimerAppShell(
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingSaveLabel by remember { mutableStateOf("File") }
 
-    // Track permission status and refresh when returning from system settings
+    // Track permission status and refresh when returning from background or system settings
     var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     var hasExactAlarm by remember { mutableStateOf(AlertScheduler.canScheduleExactAlarms(context)) }
+    var hasCompletedInitialResume by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
                 hasExactAlarm = AlertScheduler.canScheduleExactAlarms(context)
-                viewModel.refreshSystemSurfacesNow()
+                if (hasCompletedInitialResume) {
+                    viewModel.refreshSystemSurfacesNow()
+                } else {
+                    hasCompletedInitialResume = true
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -505,8 +511,36 @@ private fun PeriodTimerAppShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(NavyHero)
-            )
+                    .background(NavyHero),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = BusYellow,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.size(76.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = stringResource(R.string.app_name),
+                                tint = NavyHero,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f)
+                    )
+                }
+            }
         }
 
         is OnboardingGateState.ShowWizard -> {

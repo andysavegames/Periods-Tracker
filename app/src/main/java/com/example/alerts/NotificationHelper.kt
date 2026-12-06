@@ -35,7 +35,11 @@ object NotificationHelper {
 
     private val VIBRATION_PATTERN = longArrayOf(0L, 280L, 140L, 280L)
 
+    @Volatile
+    private var channelsInitialized = false
+
     fun ensureChannels(context: Context) {
+        if (channelsInitialized) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -96,6 +100,7 @@ object NotificationHelper {
         manager.createNotificationChannel(vibrateChannel)
         manager.createNotificationChannel(ongoingChannel)
         manager.createNotificationChannel(updateDownloadChannel)
+        channelsInitialized = true
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
