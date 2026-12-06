@@ -30,6 +30,9 @@ import com.example.domain.NotesImportMode
 import com.example.domain.NotesPdfAndZipExporter
 import com.example.domain.OcrBoxPiece
 import com.example.domain.OcrTextPiece
+import com.example.domain.OnboardingStep
+import com.example.domain.OnboardingValidator
+import com.example.domain.OnboardingWizardState
 import com.example.domain.SavedNotesFilter
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
@@ -1388,6 +1391,55 @@ class PeriodTimerAcceptanceTest {
         assertEquals("teacher/period-timer", restored.githubRepo)
         assertEquals(1, restored.syllabus.size)
         assertEquals(3, restored.syllabus.first().chapters.size)
+    }
+
+    @Test
+    fun check23_v2Onboarding_freshInstallDetectionAndRequiredStepGating() {
+        // 1. Fresh install vs existing v1 upgrade detection
+        assertTrue(OnboardingValidator.shouldShowOnStartup(savedOnboardingCompleted = null, hasExistingSavedAppData = false))
+        assertFalse(OnboardingValidator.shouldShowOnStartup(savedOnboardingCompleted = null, hasExistingSavedAppData = true))
+        assertFalse(OnboardingValidator.shouldShowOnStartup(savedOnboardingCompleted = true, hasExistingSavedAppData = false))
+        assertTrue(OnboardingValidator.shouldShowOnStartup(savedOnboardingCompleted = false, hasExistingSavedAppData = true))
+
+        // 2. Teacher name required on Step 2
+        val baseWizard = OnboardingWizardState()
+        val blankTeacher = defaultData.copy(teacher = "   ")
+        assertFalse(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TEACHER_PROFILE, blankTeacher, baseWizard))
+        assertNotNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.TEACHER_PROFILE, blankTeacher, baseWizard))
+
+        val namedTeacher = defaultData.copy(teacher = "Mr. Verma")
+        assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TEACHER_PROFILE, namedTeacher, baseWizard))
+        assertNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.TEACHER_PROFILE, namedTeacher, baseWizard))
+
+        // 3. Timetable and Bell Timings required before advancing / finishing
+        assertFalse(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TIMETABLE, namedTeacher, baseWizard))
+        assertFalse(OnboardingValidator.canAdvanceFromStep(OnboardingStep.BELL_TIMINGS, namedTeacher, baseWizard))
+        assertFalse(OnboardingValidator.canFinishSetup(namedTeacher, baseWizard))
+
+        val confirmedWizard = baseWizard.copy(timetableConfirmed = true, bellsConfirmed = true)
+        assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TIMETABLE, namedTeacher, confirmedWizard))
+        assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.BELL_TIMINGS, namedTeacher, confirmedWizard))
+
+        // 4. Computer Lab Free conditional requirement on Step 6
+        val labOffData = namedTeacher.copy(labFreeEnabled = false, labTeacherTt = emptyMap())
+        assertTrue(OnboardingValidator.canFinishSetup(labOffData, confirmedWizard))
+        assertNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.LAB_AND_FINISH, labOffData, confirmedWizard))
+
+        val labOnMissingOtherTt = namedTeacher.copy(labFreeEnabled = true, labTeacherTt = emptyMap())
+        assertFalse(OnboardingValidator.canFinishSetup(labOnMissingOtherTt, confirmedWizard))
+        assertNotNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.LAB_AND_FINISH, labOnMissingOtherTt, confirmedWizard))
+
+        val labOnWithOtherTt = labOnMissingOtherTt.copy(
+            labTeacherName = "Ms. Kapoor",
+            labTeacherTt = mapOf("1" to listOf("COMPUTER 8A", "", "", "", "", "", "", ""))
+        )
+        assertTrue(OnboardingValidator.canFinishSetup(labOnWithOtherTt, confirmedWizard))
+        assertNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.LAB_AND_FINISH, labOnWithOtherTt, confirmedWizard))
+
+        // 5. v2.0.N semantic version comparison in GitHubUpdateChecker
+        assertTrue(GitHubUpdateChecker.isRemoteNewer("1.0.14", 14, "v2.0.15", 15))
+        assertFalse(GitHubUpdateChecker.isRemoteNewer("2.0.15", 15, "v2.0.15", 15))
+        assertTrue(GitHubUpdateChecker.isRemoteNewer("2.0.15", 15, "v2.0.16", 16))
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

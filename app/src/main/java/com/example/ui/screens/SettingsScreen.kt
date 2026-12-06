@@ -185,6 +185,7 @@ fun SettingsScreen(
     onPickCustomBellChime: () -> Unit = {},
     onPreviewBellChime: () -> Unit = {},
     onPreviewSpokenAnnouncement: () -> Unit = {},
+    onRerunSetupGuide: () -> Unit = {},
     onResetTimetable: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -326,6 +327,34 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("theme_chip_$key")
                         )
                     }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Text(
+                    text = "Setup Guide",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Starting a new school year? Re-open the step-by-step setup wizard to update your name, timetable, bell timings, and lab settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onRerunSetupGuide,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_rerun_setup_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.RestartAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Re-run Setup Guide", fontWeight = FontWeight.SemiBold)
                 }
             }
 

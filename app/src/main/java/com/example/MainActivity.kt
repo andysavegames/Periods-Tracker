@@ -93,12 +93,14 @@ import com.example.alerts.NotificationHelper
 import com.example.domain.ApkUpdateDownloader
 import com.example.domain.LabFreeRule
 import com.example.domain.ModularBackupArchiver
+import com.example.domain.OnboardingGateState
 import com.example.domain.ScheduleEngine
 import com.example.ui.AppTab
 import com.example.ui.PeriodTimerViewModel
 import com.example.ui.components.ApkDownloadProgressDialog
 import com.example.ui.components.ComputerLabReviewCompareDialog
 import com.example.ui.components.MinimizedDownloadBanner
+import com.example.ui.components.ParsedBellReviewDialog
 import com.example.ui.components.ParsedTimetableReviewDialog
 import com.example.ui.components.PeriodEditSheet
 import com.example.ui.components.SelectiveBackupImportDialog
@@ -106,6 +108,8 @@ import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.DayScreen
 import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.NowScreen
+import com.example.ui.screens.OnboardingLoadingScreen
+import com.example.ui.screens.OnboardingWizardScreen
 import com.example.ui.screens.SettingsGroup
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WeekScreen
@@ -186,6 +190,8 @@ private fun PeriodTimerAppShell(
     val pendingUpdatePrompt by viewModel.pendingUpdatePrompt.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val needsInstallUnknownApps by viewModel.needsInstallUnknownAppsPermission.collectAsStateWithLifecycle()
+    val onboardingGateState by viewModel.onboardingGateState.collectAsStateWithLifecycle()
+    val onboardingWizardState by viewModel.onboardingWizardState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -397,6 +403,65 @@ private fun PeriodTimerAppShell(
         )
     }
 
+    val launchBellNoticePhotoScan: () -> Unit = {
+        bellNoticePhotoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    val launchLabTeacherPhotoScan: () -> Unit = {
+        labTeacherPhotoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    val launchSpreadsheetPicker: () -> Unit = {
+        spreadsheetPicker.launch(
+            arrayOf(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "text/csv",
+                "text/comma-separated-values",
+                "application/csv",
+                "application/vnd.ms-excel",
+                "*/*"
+            )
+        )
+    }
+
+    val launchCustomBellChimePicker: () -> Unit = {
+        val existingUri = appData.customChimeUri
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose bell chime")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+        }
+        bellChimePicker.launch(intent)
+    }
+
+    val requestNotificationPermissionAction: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val openExactAlarmSettingsAction: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                viewModel.showMessage("Open Settings -> Apps -> Period Timer -> Alarms & reminders.")
+            }
+        }
+    }
+
     val sharePlainTextAction: (String, String) -> Unit = { subject, content ->
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -413,8 +478,8 @@ private fun PeriodTimerAppShell(
         }
     }
 
-    // Back from secondary tabs returns to Now
-    BackHandler(enabled = selectedTab != AppTab.NOW) {
+    // Back from secondary tabs returns to Now (only when main app shell is active)
+    BackHandler(enabled = onboardingGateState is OnboardingGateState.Completed && selectedTab != AppTab.NOW) {
         viewModel.selectTab(AppTab.NOW)
     }
 
@@ -435,12 +500,66 @@ private fun PeriodTimerAppShell(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 720.dp
+    when (val gate = onboardingGateState) {
+        OnboardingGateState.Loading -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(NavyHero)
+            )
+        }
 
-        Scaffold(
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            containerColor = MaterialTheme.colorScheme.background,
+        is OnboardingGateState.ShowWizard -> {
+            OnboardingWizardScreen(
+                appData = appData,
+                wizardState = onboardingWizardState,
+                snackbarHostState = snackbarHostState,
+                needsNotificationPermission = !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                needsExactAlarmPermission = !hasExactAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                isScanningTimetableImage = isScanningTimetableImage,
+                isScanningBellImage = isScanningBellImage,
+                isScanningLabTeacherImage = isScanningLabTeacherImage,
+                lastImportResult = lastImportResult,
+                onNextStep = viewModel::onboardingNextStep,
+                onPrevStep = viewModel::onboardingPrevStep,
+                onGoToStep = viewModel::onboardingGoToStep,
+                onCloseRerun = viewModel::closeOnboardingRerun,
+                onFinishSetup = viewModel::finishOnboardingSetup,
+                onUpdateSettings = viewModel::updateSettings,
+                onRequestNotificationPermission = requestNotificationPermissionAction,
+                onOpenExactAlarmSettings = openExactAlarmSettingsAction,
+                onPickCustomBellChime = launchCustomBellChimePicker,
+                onPreviewBellChime = viewModel::previewBellChime,
+                onPreviewSpokenAnnouncement = viewModel::previewSpokenAnnouncement,
+                onScanTimetablePhoto = launchTimetablePhotoScan,
+                onPickSpreadsheetFile = launchSpreadsheetPicker,
+                onParseTimetableText = viewModel::parseTimetableText,
+                onScanBellNoticePhoto = launchBellNoticePhotoScan,
+                onParseBellNoticeText = viewModel::parseBellNoticeText,
+                onConfirmCurrentBellSchedule = viewModel::confirmBellTimingsInOnboarding,
+                onSaveBellSchedule = viewModel::saveBellSchedule,
+                onCreateBellScheduleCopy = viewModel::createBellScheduleCopy,
+                onDeleteBellSchedule = viewModel::deleteBellSchedule,
+                onSetActiveBellSchedule = viewModel::setActiveBellSchedule,
+                onToggleLabFreeEnabled = viewModel::setLabFreeEnabled,
+                onUploadLabTeacherPhoto = launchLabTeacherPhotoScan,
+                onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
+                onEditLabTeacherGrid = viewModel::openLabTeacherGridEditor,
+                onShowMessage = viewModel::showMessage
+            )
+        }
+
+        is OnboardingGateState.Finalizing -> {
+            OnboardingLoadingScreen(state = gate)
+        }
+
+        OnboardingGateState.Completed -> {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavRail = maxWidth >= 720.dp
+
+                Scaffold(
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 PeriodTimerTopHeader(
@@ -604,11 +723,7 @@ private fun PeriodTimerAppShell(
                             onCreateBellScheduleCopy = viewModel::createBellScheduleCopy,
                             onDeleteBellSchedule = viewModel::deleteBellSchedule,
                             onSetActiveBellSchedule = viewModel::setActiveBellSchedule,
-                            onScanBellNoticePhoto = {
-                                bellNoticePhotoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
+                            onScanBellNoticePhoto = launchBellNoticePhotoScan,
                             onParseBellNoticeText = viewModel::parseBellNoticeText,
                             onApplyParsedBellSchedule = viewModel::applyParsedBellSchedule,
                             onDismissPendingBellParse = viewModel::dismissPendingBellParse,
@@ -616,18 +731,7 @@ private fun PeriodTimerAppShell(
                             onParseTimetableText = viewModel::parseTimetableText,
                             onAddHolidayRange = viewModel::addHolidayRange,
                             onRemoveHolidayRange = viewModel::removeHolidayRange,
-                            onPickSpreadsheetFile = {
-                                spreadsheetPicker.launch(
-                                    arrayOf(
-                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        "text/csv",
-                                        "text/comma-separated-values",
-                                        "application/csv",
-                                        "application/vnd.ms-excel",
-                                        "*/*"
-                                    )
-                                )
-                            },
+                            onPickSpreadsheetFile = launchSpreadsheetPicker,
                             onSaveModularBackupZip = { selectedModules ->
                                 runCatching {
                                     val bytes = viewModel.createModularBackupZipBytes(selectedModules)
@@ -691,11 +795,7 @@ private fun PeriodTimerAppShell(
                             isScanningLabTeacherImage = isScanningLabTeacherImage,
                             onToggleLabFreeEnabled = viewModel::setLabFreeEnabled,
                             onSelectLabFreeRule = viewModel::setLabFreeRule,
-                            onUploadLabTeacherPhoto = {
-                                labTeacherPhotoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
+                            onUploadLabTeacherPhoto = launchLabTeacherPhotoScan,
                             onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
                             onEditLabTeacherGrid = viewModel::openLabTeacherGridEditor,
                             onClearLabTeacherTimetable = viewModel::clearLabTeacherTimetable,
@@ -713,22 +813,10 @@ private fun PeriodTimerAppShell(
                             },
                             onClearIgnoredUpdateTag = viewModel::clearIgnoredUpdateVersion,
                             onOpenExternalUrl = openExternalUrlAction,
-                            onPickCustomBellChime = {
-                                val existingUri = appData.customChimeUri
-                                    .takeIf { it.isNotBlank() }
-                                    ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose bell chime")
-                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                                    putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
-                                }
-                                bellChimePicker.launch(intent)
-                            },
+                            onPickCustomBellChime = launchCustomBellChimePicker,
                             onPreviewBellChime = viewModel::previewBellChime,
                             onPreviewSpokenAnnouncement = viewModel::previewSpokenAnnouncement,
+                            onRerunSetupGuide = viewModel::openOnboardingRerun,
                             onResetTimetable = viewModel::resetToOriginalTimetable,
                             onShowMessage = viewModel::showMessage
                         )
@@ -748,6 +836,8 @@ private fun PeriodTimerAppShell(
                         )
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -793,6 +883,23 @@ private fun PeriodTimerAppShell(
                 viewModel.applyScannedWeeklyTimetable(editedGrid, detectedTitle)
             }
         )
+    }
+
+    // Bell notice review dialog when scanning or pasting bell timings during Onboarding
+    if (onboardingGateState is OnboardingGateState.ShowWizard) {
+        pendingBellParse?.let { parsed ->
+            ParsedBellReviewDialog(
+                result = parsed,
+                use24h = appData.h24,
+                onDismiss = viewModel::dismissPendingBellParse,
+                onSaveAndActivate = { name, slots ->
+                    viewModel.applyParsedBellSchedule(name, slots, true)
+                },
+                onSavePresetOnly = { name, slots ->
+                    viewModel.applyParsedBellSchedule(name, slots, false)
+                }
+            )
+        }
     }
 
     // Computer Lab Free — Review, Pick Rule & Compare Dialog (shown on every new teacher upload or edit)

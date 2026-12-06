@@ -15,9 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION_CODE: ${{ github.run_number }}
-      VERSION_NAME: 1.0.${{ github.run_number }}
-      RELEASE_TAG: v1.0.${{ github.run_number }}
-      APK_NAME: PeriodTimer-v1.0.${{ github.run_number }}.apk
+      VERSION_NAME: 2.0.${{ github.run_number }}
+      RELEASE_TAG: v2.0.${{ github.run_number }}
+      APK_NAME: PeriodTimer-v2.0.${{ github.run_number }}.apk
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

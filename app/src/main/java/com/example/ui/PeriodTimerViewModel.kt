@@ -34,6 +34,10 @@ import com.example.domain.LiveScheduleState
 import com.example.domain.ModularBackupArchiver
 import com.example.domain.NotesHierarchyBuilder
 import com.example.domain.NotesImportMode
+import com.example.domain.OnboardingGateState
+import com.example.domain.OnboardingStep
+import com.example.domain.OnboardingValidator
+import com.example.domain.OnboardingWizardState
 import com.example.domain.ParsedBackupArchive
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
@@ -180,6 +184,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _needsInstallUnknownAppsPermission = MutableStateFlow(false)
     val needsInstallUnknownAppsPermission: StateFlow<Boolean> = _needsInstallUnknownAppsPermission.asStateFlow()
 
+    private val _onboardingGateState = MutableStateFlow<OnboardingGateState>(OnboardingGateState.Loading)
+    val onboardingGateState: StateFlow<OnboardingGateState> = _onboardingGateState.asStateFlow()
+
+    private val _onboardingWizardState = MutableStateFlow(OnboardingWizardState())
+    val onboardingWizardState: StateFlow<OnboardingWizardState> = _onboardingWizardState.asStateFlow()
+
     private var activeApkDownloadJob: Job? = null
     private var lastDownloadNotifUpdateMs: Long = 0L
 
@@ -203,10 +213,22 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
-        // Initial migration & sync on app start
+        // Initial onboarding check, migration & sync on app start
         viewModelScope.launch {
+            val showOnboarding = repo.resolveShouldShowOnboardingOnLaunch()
             repo.ensureDefaultPresetsMigrated()
             val snapshot = repo.getSnapshot()
+            if (showOnboarding) {
+                _onboardingWizardState.value = OnboardingWizardState(
+                    step = OnboardingStep.WELCOME,
+                    isRerunMode = false,
+                    timetableConfirmed = false,
+                    bellsConfirmed = false
+                )
+                _onboardingGateState.value = OnboardingGateState.ShowWizard(isRerunMode = false)
+            } else {
+                _onboardingGateState.value = OnboardingGateState.Completed
+            }
             syncSystemSurfaces(snapshot, LocalDateTime.now())
 
             val ctx = getApplication<Application>().applicationContext
@@ -219,7 +241,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 AutoBackupManager.listSavedAutoBackups(ctx)
             }
 
-            if (snapshot.autoCheckUpdates) {
+            if (!showOnboarding && snapshot.autoCheckUpdates) {
                 val repoSlug = DefaultSeedData.DEFAULT_GITHUB_REPO
                 val autoResult = runCatching {
                     withContext(Dispatchers.IO) {
@@ -244,6 +266,133 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
             }
+        }
+    }
+
+    fun onboardingNextStep() {
+        val current = _onboardingWizardState.value
+        val data = appData.value
+        if (!OnboardingValidator.canAdvanceFromStep(current.step, data, current)) {
+            OnboardingValidator.blockingReasonForStep(current.step, data, current)?.let { showMessage(it) }
+            return
+        }
+        val nextIndex = (current.step.index + 1).coerceAtMost(OnboardingStep.entries.lastIndex)
+        _onboardingWizardState.value = current.copy(step = OnboardingStep.fromIndex(nextIndex))
+    }
+
+    fun onboardingPrevStep() {
+        val current = _onboardingWizardState.value
+        if (current.step.index > 0) {
+            _onboardingWizardState.value = current.copy(step = OnboardingStep.fromIndex(current.step.index - 1))
+        }
+    }
+
+    fun onboardingGoToStep(step: OnboardingStep) {
+        val current = _onboardingWizardState.value
+        if (step.index <= current.step.index) {
+            _onboardingWizardState.value = current.copy(step = step)
+        }
+    }
+
+    fun openOnboardingRerun() {
+        val data = appData.value
+        val classCount = OnboardingValidator.scheduledClassCount(data)
+        val hasClasses = classCount > 0
+        val hasBells = data.bells.isNotEmpty()
+        val activeBellLabel = ScheduleEngine.effectiveActiveProfileName(data)
+            ?: ScheduleEngine.defaultScheduleDisplayName(data)
+        _onboardingWizardState.value = OnboardingWizardState(
+            step = OnboardingStep.WELCOME,
+            isRerunMode = true,
+            timetableConfirmed = hasClasses,
+            timetableSourceLabel = if (hasClasses) "Current timetable ($classCount classes)" else "",
+            bellsConfirmed = hasBells,
+            bellsSourceLabel = if (hasBells) "$activeBellLabel (${data.bells.size} slots)" else ""
+        )
+        _onboardingGateState.value = OnboardingGateState.ShowWizard(isRerunMode = true)
+    }
+
+    fun closeOnboardingRerun() {
+        val gate = _onboardingGateState.value
+        if (gate is OnboardingGateState.ShowWizard && gate.isRerunMode) {
+            _onboardingGateState.value = OnboardingGateState.Completed
+        }
+    }
+
+    fun confirmBellTimingsInOnboarding(sourceLabel: String) {
+        _onboardingWizardState.value = _onboardingWizardState.value.copy(
+            bellsConfirmed = true,
+            bellsSourceLabel = sourceLabel
+        )
+    }
+
+    fun finishOnboardingSetup() {
+        val wizard = _onboardingWizardState.value
+        val data = appData.value
+        if (!OnboardingValidator.canFinishSetup(data, wizard)) {
+            OnboardingValidator.blockingReasonForStep(OnboardingStep.LAB_AND_FINISH, data, wizard)?.let {
+                showMessage(it)
+            }
+            return
+        }
+        val teacherLabel = data.teacher.trim().ifBlank { "Teacher" }
+        val stages = listOf(
+            "Saving teacher profile & alert preferences",
+            "Organizing Mon–Sat weekly & daily timetables",
+            "Syncing bell timings, exact alarms & widgets",
+            "Ready for class, $teacherLabel!"
+        )
+        viewModelScope.launch {
+            _onboardingGateState.value = OnboardingGateState.Finalizing(
+                teacherName = teacherLabel,
+                activeStageIndex = 0,
+                progress = 0.22f,
+                statusMessage = stages[0],
+                completedStages = emptyList()
+            )
+            repo.markOnboardingCompleted()
+            delay(480L)
+
+            _onboardingGateState.value = OnboardingGateState.Finalizing(
+                teacherName = teacherLabel,
+                activeStageIndex = 1,
+                progress = 0.54f,
+                statusMessage = stages[1],
+                completedStages = listOf(stages[0])
+            )
+            val snapshot = repo.getSnapshot()
+            val today = LocalDate.now()
+            withContext(Dispatchers.Default) {
+                ScheduleEngine.evaluateLiveState(snapshot, LocalDateTime.now())
+                (0L..5L).forEach { offset ->
+                    ScheduleEngine.evaluateLiveState(snapshot, today.plusDays(offset).atTime(9, 0))
+                }
+            }
+            delay(520L)
+
+            _onboardingGateState.value = OnboardingGateState.Finalizing(
+                teacherName = teacherLabel,
+                activeStageIndex = 2,
+                progress = 0.84f,
+                statusMessage = stages[2],
+                completedStages = listOf(stages[0], stages[1])
+            )
+            syncSystemSurfaces(snapshot, LocalDateTime.now())
+            _selectedTab.value = AppTab.NOW
+            _selectedDayDate.value = today
+            delay(480L)
+
+            _onboardingGateState.value = OnboardingGateState.Finalizing(
+                teacherName = teacherLabel,
+                activeStageIndex = 3,
+                progress = 1f,
+                statusMessage = stages[3],
+                completedStages = listOf(stages[0], stages[1], stages[2])
+            )
+            delay(450L)
+
+            _onboardingGateState.value = OnboardingGateState.Completed
+            showMessage("Setup complete! Welcome, $teacherLabel.")
         }
     }
 
@@ -610,6 +759,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             syncSystemSurfaces(updated)
             _showBackupNudge.value = true
             val label = scheduleName ?: ScheduleEngine.defaultScheduleDisplayName(updated)
+            confirmBellTimingsInOnboarding("$label (${slots.size} slots)")
             showMessage("Saved & activated \"$label\" for all school days.")
         }
     }
@@ -621,6 +771,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             val updated = repo.createBellScheduleCopy(trimmed, slots, activateForAllDays = true)
             syncSystemSurfaces(updated)
             _showBackupNudge.value = true
+            confirmBellTimingsInOnboarding("$trimmed (${slots.size} slots)")
             showMessage("Created & activated \"$trimmed\" for all school days.")
         }
     }
@@ -638,6 +789,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             val updated = repo.setActiveBellSchedule(scheduleName)
             syncSystemSurfaces(updated)
             val label = scheduleName ?: ScheduleEngine.defaultScheduleDisplayName(updated)
+            confirmBellTimingsInOnboarding(label)
             showMessage("Active bell schedule: \"$label\" for all school days.")
         }
     }
@@ -684,6 +836,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             _pendingBellParse.value = null
             _showBackupNudge.value = true
             val nameLabel = targetPresetName?.trim().takeUnless { it.isNullOrEmpty() } ?: "Default"
+            confirmBellTimingsInOnboarding("$nameLabel (${slots.size} slots)")
             showMessage(
                 if (activateForAllDays) {
                     "Saved & activated \"$nameLabel\" (${slots.size} slots) for all days."
@@ -735,6 +888,10 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             _pendingTimetableParse.value = null
             _showBackupNudge.value = true
             val count = updated.tt.values.sumOf { row -> row.count { it.isNotBlank() } }
+            _onboardingWizardState.value = _onboardingWizardState.value.copy(
+                timetableConfirmed = count > 0,
+                timetableSourceLabel = "Scanned / pasted timetable ($count classes)"
+            )
             showMessage("Updated weekly timetable ($count classes). Class notes & bells kept safe.")
         }
     }
@@ -1188,6 +1345,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 val updated = repo.applySpreadsheetImport(result)
                 syncSystemSurfaces(updated)
                 _showBackupNudge.value = true
+                val count = OnboardingValidator.scheduledClassCount(updated)
+                val fileLabel = displayName?.takeIf { it.isNotBlank() } ?: "Imported spreadsheet"
+                _onboardingWizardState.value = _onboardingWizardState.value.copy(
+                    timetableConfirmed = count > 0,
+                    timetableSourceLabel = "$fileLabel ($count classes)"
+                )
             }
             showMessage(result.summaryMessage())
         }

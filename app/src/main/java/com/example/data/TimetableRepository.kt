@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.BackupModule
 import com.example.domain.ModularBackupArchiver
 import com.example.domain.NotesImportMode
+import com.example.domain.OnboardingValidator
 import com.example.domain.ParsedBackupArchive
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImportResult
@@ -53,6 +54,30 @@ class TimetableRepository(private val context: Context) {
     }
 
     suspend fun getSnapshot(): AppData = appDataFlow.first()
+
+    /**
+     * Resolves whether the v2 first-launch setup wizard should be shown on startup.
+     * Must run BEFORE [ensureDefaultPresetsMigrated] writes [KEY_APP_DATA] so fresh installs
+     * are accurately distinguished from v1 upgrades.
+     */
+    suspend fun resolveShouldShowOnboardingOnLaunch(): Boolean {
+        var shouldShow = false
+        context.periodTimerDataStore.edit { prefs ->
+            val savedCompleted = prefs[KEY_ONBOARDING_COMPLETED]
+            val hasExistingData = !prefs[KEY_APP_DATA].isNullOrBlank()
+            shouldShow = OnboardingValidator.shouldShowOnStartup(savedCompleted, hasExistingData)
+            if (savedCompleted == null) {
+                prefs[KEY_ONBOARDING_COMPLETED] = !shouldShow
+            }
+        }
+        return shouldShow
+    }
+
+    suspend fun markOnboardingCompleted() {
+        context.periodTimerDataStore.edit { prefs ->
+            prefs[KEY_ONBOARDING_COMPLETED] = true
+        }
+    }
 
     suspend fun ensureDefaultPresetsMigrated() {
         context.periodTimerDataStore.edit { prefs ->
@@ -566,6 +591,7 @@ class TimetableRepository(private val context: Context) {
     companion object {
         private val KEY_APP_DATA = stringPreferencesKey("period_timer_app_data_json")
         private val KEY_WINTER_PRESET_SEEDED = booleanPreferencesKey("winter_preset_seeded_v1")
+        private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed_v2")
 
         /**
          * Pure helper for deleting multiple (classKey -> indices) topic entries safely in one pass.
