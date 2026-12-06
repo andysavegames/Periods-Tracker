@@ -1,10 +1,10 @@
 {
-  "versionCode": 17,
-  "versionName": "2.0.17",
-  "tagName": "v2.0.17",
-  "apkFileName": "PeriodTimer-v2.0.17.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.17/PeriodTimer-v2.0.17.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.17",
-  "releaseNotes": "build: enable R8 minification and optimize CI pipeline",
+  "versionCode": 18,
+  "versionName": "2.0.18",
+  "tagName": "v2.0.18",
+  "apkFileName": "PeriodTimer-v2.0.18.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.18/PeriodTimer-v2.0.18.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.18",
+  "releaseNotes": "feat: improve OCR scanning and timetable parsing",
   "publishedAt": "2026-12-06"
 }
