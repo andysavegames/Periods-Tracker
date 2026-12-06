@@ -696,6 +696,7 @@ internal fun BellTimingsStepContent(
     onDeleteBellSchedule: (String) -> Unit,
     onSetActiveBellSchedule: (String?) -> Unit,
     onParseBellNoticeText: (String) -> Unit,
+    onToggleSnackBreak: ((Boolean) -> Unit)? = null,
     onShowMessage: (String) -> Unit
 ) {
     var showInlineEditor by remember { mutableStateOf(false) }
@@ -859,7 +860,8 @@ internal fun BellTimingsStepContent(
                         onScanNoticePhoto = onScanBellNoticePhoto,
                         onPasteTimingText = onParseBellNoticeText,
                         onValidationError = onShowMessage,
-                        embedded = true
+                        embedded = true,
+                        onToggleSnackBreak = onToggleSnackBreak
                     )
                 }
             }

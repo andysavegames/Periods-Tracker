@@ -109,12 +109,14 @@ import com.example.domain.OnboardingGateState
 import com.example.domain.ScheduleEngine
 import com.example.ui.AppTab
 import com.example.ui.PeriodTimerViewModel
+import com.example.ui.PhotoScanTarget
 import com.example.ui.components.ApkDownloadProgressDialog
 import com.example.ui.components.ComputerLabReviewCompareDialog
 import com.example.ui.components.MinimizedDownloadBanner
 import com.example.ui.components.ParsedBellReviewDialog
 import com.example.ui.components.ParsedTimetableReviewDialog
 import com.example.ui.components.PeriodEditSheet
+import com.example.ui.components.PhotoCropRotateDialog
 import com.example.ui.components.SelectiveBackupImportDialog
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.DayScreen
@@ -137,6 +139,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleIncomingIntent(intent)
 
@@ -191,6 +194,9 @@ private fun PeriodTimerAppShell(
     val pendingTimetableParse by viewModel.pendingTimetableParse.collectAsStateWithLifecycle()
     val isScanningLabTeacherImage by viewModel.isScanningLabTeacherImage.collectAsStateWithLifecycle()
     val pendingLabTeacherParse by viewModel.pendingLabTeacherParse.collectAsStateWithLifecycle()
+    val activePhotoSession by viewModel.activePhotoSession.collectAsStateWithLifecycle()
+    val pendingPhotoCrop by viewModel.pendingPhotoCrop.collectAsStateWithLifecycle()
+    val isAiVisionScanning by viewModel.isAiVisionScanning.collectAsStateWithLifecycle()
     val liveLabStatus by viewModel.liveLabStatus.collectAsStateWithLifecycle()
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
     val draftState by viewModel.draftState.collectAsStateWithLifecycle()
@@ -557,6 +563,7 @@ private fun PeriodTimerAppShell(
                 onCreateBellScheduleCopy = viewModel::createBellScheduleCopy,
                 onDeleteBellSchedule = viewModel::deleteBellSchedule,
                 onSetActiveBellSchedule = viewModel::setActiveBellSchedule,
+                onToggleSnackBreak = viewModel::setSnackBreakEnabled,
                 onToggleLabFreeEnabled = viewModel::setLabFreeEnabled,
                 onUploadLabTeacherPhoto = launchLabTeacherPhotoScan,
                 onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
@@ -743,6 +750,12 @@ private fun PeriodTimerAppShell(
                             onParseBellNoticeText = viewModel::parseBellNoticeText,
                             onApplyParsedBellSchedule = viewModel::applyParsedBellSchedule,
                             onDismissPendingBellParse = viewModel::dismissPendingBellParse,
+                            onToggleSnackBreak = viewModel::setSnackBreakEnabled,
+                            hasActiveBellPhoto = activePhotoSession?.target == PhotoScanTarget.BELL_NOTICE,
+                            isRescanningBellPhoto = isScanningBellImage || isAiVisionScanning,
+                            onRotateAndRescanBellPhoto = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.BELL_NOTICE) },
+                            onOpenCropRotateBellPhoto = { viewModel.openCropForActivePhoto(PhotoScanTarget.BELL_NOTICE) },
+                            onScanBellPhotoWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.BELL_NOTICE) },
                             onScanTimetablePhoto = launchTimetablePhotoScan,
                             onParseTimetableText = viewModel::parseTimetableText,
                             onAddHolidayRange = viewModel::addHolidayRange,
@@ -950,14 +963,19 @@ private fun PeriodTimerAppShell(
         )
     }
 
-    // Editable 6x8 weekly timetable preview dialog (from photo OCR or pasted text)
+    // Editable 6x8 weekly timetable preview dialog (from photo OCR, AI Vision, or pasted text)
     pendingTimetableParse?.let { parsed ->
         ParsedTimetableReviewDialog(
             result = parsed,
             onDismiss = viewModel::dismissPendingTimetableParse,
             onApply = { editedGrid, detectedTitle ->
                 viewModel.applyScannedWeeklyTimetable(editedGrid, detectedTitle)
-            }
+            },
+            hasActivePhoto = activePhotoSession?.target == PhotoScanTarget.TIMETABLE,
+            isRescanning = isScanningTimetableImage || isAiVisionScanning,
+            onRotateAndRescan = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.TIMETABLE) },
+            onOpenCropRotate = { viewModel.openCropForActivePhoto(PhotoScanTarget.TIMETABLE) },
+            onScanWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.TIMETABLE) }
         )
     }
 
@@ -973,7 +991,13 @@ private fun PeriodTimerAppShell(
                 },
                 onSavePresetOnly = { name, slots ->
                     viewModel.applyParsedBellSchedule(name, slots, false)
-                }
+                },
+                hasActivePhoto = activePhotoSession?.target == PhotoScanTarget.BELL_NOTICE,
+                isRescanning = isScanningBellImage || isAiVisionScanning,
+                onRotateAndRescan = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.BELL_NOTICE) },
+                onOpenCropRotate = { viewModel.openCropForActivePhoto(PhotoScanTarget.BELL_NOTICE) },
+                onScanWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.BELL_NOTICE) },
+                onToggleSnackBreak = viewModel::setSnackBreakEnabled
             )
         }
     }
@@ -988,6 +1012,36 @@ private fun PeriodTimerAppShell(
             onDismiss = viewModel::dismissPendingLabTeacherParse,
             onApply = { editedGrid, teacherName, selectedRule ->
                 viewModel.applyLabTeacherComparison(editedGrid, teacherName, selectedRule)
+            },
+            hasActivePhoto = activePhotoSession?.target == PhotoScanTarget.LAB_TEACHER,
+            isRescanning = isScanningLabTeacherImage || isAiVisionScanning,
+            onRotateAndRescan = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.LAB_TEACHER) },
+            onOpenCropRotate = { viewModel.openCropForActivePhoto(PhotoScanTarget.LAB_TEACHER) },
+            onScanWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.LAB_TEACHER) }
+        )
+    }
+
+    // Quick Crop & Rotate screen (opens automatically on offline OCR failure or on demand from review dialogs)
+    pendingPhotoCrop?.let { cropReq ->
+        val offlineBusy = when (cropReq.target) {
+            PhotoScanTarget.BELL_NOTICE -> isScanningBellImage
+            PhotoScanTarget.TIMETABLE -> isScanningTimetableImage
+            PhotoScanTarget.LAB_TEACHER -> isScanningLabTeacherImage
+        }
+        PhotoCropRotateDialog(
+            uri = cropReq.uri,
+            title = cropReq.target.cropDialogTitle,
+            initialRotationDegrees = cropReq.initialRotationDegrees,
+            initialCropRect = cropReq.initialCropRect,
+            hintMessage = cropReq.hintMessage,
+            isScanningOffline = offlineBusy,
+            isScanningAi = isAiVisionScanning,
+            onDismiss = viewModel::dismissPhotoCrop,
+            onScanOffline = { rotDeg, cropRect ->
+                viewModel.scanCroppedPhotoOffline(cropReq.target, cropReq.uri, rotDeg, cropRect)
+            },
+            onScanWithAiVision = { rotDeg, cropRect ->
+                viewModel.scanPhotoWithAiVision(cropReq.target, cropReq.uri, rotDeg, cropRect)
             }
         )
     }

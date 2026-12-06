@@ -93,7 +93,8 @@ data class AppData(
     val githubRepo: String = DefaultSeedData.DEFAULT_GITHUB_REPO,
     val autoCheckUpdates: Boolean = true,
     val ignoredUpdateTag: String = "",
-    val syllabus: List<SyllabusSubjectTrack> = emptyList()
+    val syllabus: List<SyllabusSubjectTrack> = emptyList(),
+    val snackBreakEnabled: Boolean = false
 )
 
 object SlotType {

@@ -22,15 +22,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,6 +46,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -87,7 +91,8 @@ fun BellScheduleEditorCard(
     onScanNoticePhoto: () -> Unit,
     onPasteTimingText: (String) -> Unit,
     onValidationError: (String) -> Unit,
-    embedded: Boolean = false
+    embedded: Boolean = false,
+    onToggleSnackBreak: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val activeGlobalName = ScheduleEngine.effectiveActiveProfileName(appData)
@@ -378,6 +383,33 @@ fun BellScheduleEditorCard(
                             onCheckedChange = { autoChain = it },
                             modifier = Modifier.testTag("bell_auto_chain_switch")
                         )
+                    }
+
+                    if (onToggleSnackBreak != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Include Snack / Food Break",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Off by default — Snack, Breakfast & Food breaks are skipped during bell scans (never treated as periods)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = appData.snackBreakEnabled,
+                                onCheckedChange = onToggleSnackBreak,
+                                modifier = Modifier.testTag("bell_snack_break_switch")
+                            )
+                        }
                     }
                 }
             }
@@ -857,7 +889,13 @@ fun ParsedBellReviewDialog(
     use24h: Boolean,
     onDismiss: () -> Unit,
     onSaveAndActivate: (presetName: String, slots: List<BellSlot>) -> Unit,
-    onSavePresetOnly: (presetName: String, slots: List<BellSlot>) -> Unit
+    onSavePresetOnly: (presetName: String, slots: List<BellSlot>) -> Unit,
+    hasActivePhoto: Boolean = false,
+    isRescanning: Boolean = false,
+    onRotateAndRescan: (() -> Unit)? = null,
+    onOpenCropRotate: (() -> Unit)? = null,
+    onScanWithAiVision: (() -> Unit)? = null,
+    onToggleSnackBreak: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var presetName by remember(result) { mutableStateOf(result.suggestedPresetName) }
@@ -901,15 +939,145 @@ fun ParsedBellReviewDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Review detected timings (${editableSlots.size} slots)") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Review detected timings (${editableSlots.size} slots)")
+                Text(
+                    text = buildString {
+                        append(result.scanEngineLabel)
+                        if (result.appliedRotationDegrees != 0) append(" (${result.appliedRotationDegrees}°)")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                if (isRescanning) {
+                    LinearProgressIndicator(
+                        color = BusYellow,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (hasActivePhoto) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Need better accuracy? Rotate, crop, or use AI Vision:",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (onRotateAndRescan != null) {
+                                    OutlinedButton(
+                                        onClick = onRotateAndRescan,
+                                        enabled = !isRescanning,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("bell_review_rotate_rescan_button")
+                                    ) {
+                                        Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("Rotate", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                }
+                                if (onOpenCropRotate != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenCropRotate,
+                                        enabled = !isRescanning,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .weight(0.85f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("bell_review_crop_button")
+                                    ) {
+                                        Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("Crop", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                }
+                                if (onScanWithAiVision != null) {
+                                    Button(
+                                        onClick = onScanWithAiVision,
+                                        enabled = !isRescanning,
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BusYellow,
+                                            contentColor = BusYellowDarkInk
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1.1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("bell_review_ai_vision_button")
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("AI Vision", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (onToggleSnackBreak != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Include Snack / Food Break",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (result.hasSnackBreakDetected) {
+                                        "Snack/Food break found in notice — toggle ON to keep it"
+                                    } else {
+                                        "Off by default — Snack/Food breaks are never treated as periods"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = result.includeSnackBreak,
+                                onCheckedChange = onToggleSnackBreak,
+                                modifier = Modifier.testTag("bell_review_snack_break_switch")
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = presetName,
                     onValueChange = { presetName = it },

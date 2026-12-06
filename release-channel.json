@@ -1,4 +1,5 @@
 {
   "stableReleaseNumber": 19,
-  "stableNotes": ""
+  "alsoBuildDebug": true,
+  "stableNotes": "Upgrade weekly timetable & bell notice scanning with table-grid detection, auto-rotate, Quick Crop & Rotate fallback, optional AI Vision scan, and Snack/Food Break toggle (default off)"
 }

@@ -21,9 +21,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -31,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -99,7 +103,12 @@ fun ComputerLabReviewCompareDialog(
     initialTeacherName: String,
     initialRule: LabFreeRule,
     onDismiss: () -> Unit,
-    onApply: (grid: Map<String, List<String>>, teacherName: String, rule: LabFreeRule) -> Unit
+    onApply: (grid: Map<String, List<String>>, teacherName: String, rule: LabFreeRule) -> Unit,
+    hasActivePhoto: Boolean = false,
+    isRescanning: Boolean = false,
+    onRotateAndRescan: (() -> Unit)? = null,
+    onOpenCropRotate: (() -> Unit)? = null,
+    onScanWithAiVision: (() -> Unit)? = null
 ) {
     val editableGrid = remember(result) {
         mutableStateMapOf<Int, List<String>>().apply {
@@ -184,6 +193,13 @@ fun ComputerLabReviewCompareDialog(
                     }
                 }
 
+                if (isRescanning) {
+                    LinearProgressIndicator(
+                        color = BusYellow,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 // Body
                 Column(
                     modifier = Modifier
@@ -192,6 +208,63 @@ fun ComputerLabReviewCompareDialog(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (hasActivePhoto) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (onRotateAndRescan != null) {
+                                OutlinedButton(
+                                    onClick = onRotateAndRescan,
+                                    enabled = !isRescanning,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lab_review_rotate_rescan_button")
+                                ) {
+                                    Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Rotate", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
+                            if (onOpenCropRotate != null) {
+                                OutlinedButton(
+                                    onClick = onOpenCropRotate,
+                                    enabled = !isRescanning,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(0.85f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lab_review_crop_button")
+                                ) {
+                                    Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Crop", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
+                            if (onScanWithAiVision != null) {
+                                Button(
+                                    onClick = onScanWithAiVision,
+                                    enabled = !isRescanning,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BusYellow,
+                                        contentColor = BusYellowDarkInk
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1.1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lab_review_ai_vision_button")
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("AI Vision", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
                     if (result.warnings.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),

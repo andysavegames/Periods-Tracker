@@ -26,33 +26,35 @@ data class OcrTextPiece(
 data class BellNoticeParseResult(
     val success: Boolean,
     val slots: List<BellSlot> = emptyList(),
+    val allDetectedSlots: List<BellSlot> = slots,
+    val hasSnackBreakDetected: Boolean = false,
+    val includeSnackBreak: Boolean = false,
     val suggestedPresetName: String = "",
     val warnings: List<String> = emptyList(),
     val errorMessage: String? = null,
-    val rawOcrLines: List<String> = emptyList()
+    val rawOcrLines: List<String> = emptyList(),
+    val scanEngineLabel: String = "Offline OCR",
+    val appliedRotationDegrees: Int = 0
 )
 
 /**
- * Pure Kotlin parser for school bell timing notices (from offline ML Kit OCR or pasted text)
+ * Pure Kotlin parser for school bell timing notices (from offline ML Kit OCR, AI Vision, or pasted text)
  * plus fast schedule shift & auto-chain duration math helpers.
  *
- * Supports all common Indian school notice formats:
- * - "Period 1", "Period I", "1st Period", "I Period", "First Period", "P-1", "1." / "I"
- * - Serial number columns ("1. Period I", "2  1st Period")
- * - Left-side OR right-side labels ("08:00 - 08:40  Period 1")
- * - Multiple breaks (Food Break / Short Break + Recess / Lunch / Launch Break)
- * - Two-column side-by-side notices and rotated photos
+ * - Never classifies Snack / Breakfast / Food Break / Short Break / Tiffin as a teaching period.
+ * - Supports toggling optional Snack / Food Break visibility (default OFF).
+ * - Uses detected horizontal table borders to keep 4-column rows (PERIOD | START | TO | END) locked.
  */
 object BellNoticeParser {
 
     // Matches times like 09:40 AM, 10:00AM, 08;00, 08.40, 08,40, 13:20.
-    // Guards strictly against matching serial numbers like "1. 08:00" as "1:08"!
+    // Guards strictly against matching serial numbers like "1. 08:00" as "1:08".
     private val TIME_TOKEN_REGEX = Regex(
         """(?<!\d)(\d{1,2})(?:\s*[:;]\s*|[.,])(\d{2})(?!\s*[:;])(?:\s*([AaPp]\.?[Mm]\.?))?(?!\s*min\b)""",
         RegexOption.IGNORE_CASE
     )
 
-    // Matches effective dates like "W.E.F. 2 DEC 2026" or "WEF 02/12/2026"
+    // Matches effective dates like "W.E.F. 2 DEC 2026" or "W.E.F. 18/11/2026"
     private val WEF_REGEX = Regex(
         """W\.?\s*E\.?\s*F\.?\s*[:\-]?\s*([0-9]{1,2}\s+[A-Za-z]{3,9}(?:\s+[0-9]{2,4})?|[0-9]{1,2}[/\-][0-9]{1,2}(?:[/\-][0-9]{2,4})?)""",
         RegexOption.IGNORE_CASE
@@ -71,13 +73,28 @@ object BellNoticeParser {
         "dispersal"
     )
 
+    private val SNACK_BREAK_KEYWORDS = listOf(
+        "food break",
+        "snack break",
+        "snack time",
+        "morning snack",
+        "breakfast",
+        "short break",
+        "tiffin",
+        "fruit break",
+        "tea break",
+        "milk break",
+        "water break",
+        "snack"
+    )
+
     private val EXPLICIT_SLOT_GUARD_REGEX = Regex(
-        """\b(?:period|per\.?|recess|lunch|launch|food\s*break|short\s*break|1st|2nd|3rd|4th|5th|6th|7th|8th)\b""",
+        """\b(?:period|per\.?|recess|lunch|launch|food\s*break|snack|breakfast|short\s*break|1st|2nd|3rd|4th|5th|6th|7th|8th)\b""",
         RegexOption.IGNORE_CASE
     )
 
     private val HEADER_NOISE_REGEX = Regex(
-        """\b(?:s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|serial|timings?|time|from|to|duration|particulars|activity|event|bell|schedule|slot|session|details|hrs?|mins?)\b""",
+        """\b(?:s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|serial|timings?|time|from|to|duration|particulars|activity|event|bell|schedule|slot|session|details|hrs?|mins?|period)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -96,30 +113,71 @@ object BellNoticeParser {
         RegexOption.IGNORE_CASE
     )
 
+    fun isSnackOrFoodBreakSlot(slot: BellSlot): Boolean {
+        if (slot.t != SlotType.RECESS) return false
+        val lower = slot.n.lowercase(Locale.ROOT)
+        return SNACK_BREAK_KEYWORDS.any { lower.contains(it) } || lower.contains("food")
+    }
+
+    fun filterSlotsForSnackBreak(allSlots: List<BellSlot>, includeSnackBreak: Boolean): List<BellSlot> {
+        val sorted = allSlots.sortedBy { it.s }
+        return if (includeSnackBreak) {
+            sorted
+        } else {
+            sorted.filterNot { isSnackOrFoodBreakSlot(it) }
+        }
+    }
+
+    fun withSnackBreakIncluded(
+        result: BellNoticeParseResult,
+        includeSnackBreak: Boolean
+    ): BellNoticeParseResult {
+        val source = if (result.allDetectedSlots.isNotEmpty()) result.allDetectedSlots else result.slots
+        val filtered = filterSlotsForSnackBreak(source, includeSnackBreak)
+        return result.copy(
+            slots = filtered,
+            allDetectedSlots = source,
+            hasSnackBreakDetected = source.any { isSnackOrFoodBreakSlot(it) },
+            includeSnackBreak = includeSnackBreak
+        )
+    }
+
     /**
-     * Reconstructs horizontal table rows from OCR bounding boxes (with automatic orientation
-     * detection and overlap-guarded row clustering) and parses bell slots.
+     * Reconstructs horizontal table rows from OCR bounding boxes (with optional pixel-detected
+     * horizontal table dividers so headers and consecutive rows never bleed together).
      */
-    fun parseOcrPieces(pieces: List<OcrTextPiece>): BellNoticeParseResult {
+    fun parseOcrPieces(
+        pieces: List<OcrTextPiece>,
+        includeSnackBreak: Boolean = false,
+        horizontalDividers: List<Int> = emptyList()
+    ): BellNoticeParseResult {
         val cleaned = pieces
             .map { it.copy(text = it.text.trim()) }
             .filter { it.text.isNotEmpty() }
         if (cleaned.isEmpty()) {
             return BellNoticeParseResult(
                 success = false,
+                includeSnackBreak = includeSnackBreak,
                 errorMessage = "No readable text detected in this image."
             )
         }
 
-        val upright = selectCanonicalOrientation(cleaned)
-        val reconstructedLines = clusterIntoHorizontalLines(upright)
-        return parseLines(reconstructedLines)
+        val (upright, activeDividers) = if (horizontalDividers.size >= 6) {
+            cleaned to horizontalDividers.sorted()
+        } else {
+            selectCanonicalOrientation(cleaned) to emptyList()
+        }
+        val reconstructedLines = clusterIntoHorizontalLines(upright, activeDividers)
+        return parseLines(reconstructedLines, includeSnackBreak = includeSnackBreak)
     }
 
     /**
      * Parses pasted notice text (e.g., copied from WhatsApp or PDF).
      */
-    fun parseRawText(rawText: String): BellNoticeParseResult {
+    fun parseRawText(
+        rawText: String,
+        includeSnackBreak: Boolean = false
+    ): BellNoticeParseResult {
         val lines = rawText
             .replace("\r\n", "\n")
             .replace('\r', '\n')
@@ -129,16 +187,19 @@ object BellNoticeParser {
         if (lines.isEmpty()) {
             return BellNoticeParseResult(
                 success = false,
+                includeSnackBreak = includeSnackBreak,
                 errorMessage = "Please paste bell timings before parsing."
             )
         }
-        return parseLines(lines)
+        return parseLines(lines, includeSnackBreak = includeSnackBreak).copy(
+            scanEngineLabel = "Pasted Text"
+        )
     }
 
     private fun selectCanonicalOrientation(pieces: List<OcrTextPiece>): List<OcrTextPiece> {
         val baseScore = scoreOrientation(pieces)
         val candidates = listOf(
-            pieces to baseScore + 0.5, // slight bias toward upright 0° on ties
+            pieces to baseScore + 0.5,
             rotate90Cw(pieces).let { it to scoreOrientation(it) },
             rotate180(pieces).let { it to scoreOrientation(it) },
             rotate270Cw(pieces).let { it to scoreOrientation(it) }
@@ -187,7 +248,7 @@ object BellNoticeParser {
     }
 
     private fun scoreOrientation(pieces: List<OcrTextPiece>): Double {
-        val lines = clusterIntoHorizontalLines(pieces)
+        val lines = clusterIntoHorizontalLines(pieces, emptyList())
         var score = 0.0
         var prevPeriodIdx = -1
         for (line in lines) {
@@ -207,18 +268,16 @@ object BellNoticeParser {
                 }
             }
         }
-        // Favor orientations where multi-character text boxes are wider than they are tall
         val horizontalPieces = pieces.count { it.text.length >= 3 && it.width >= it.height }
         val verticalPieces = pieces.count { it.text.length >= 3 && it.height > it.width * 1.4 }
         score += (horizontalPieces - verticalPieces) * 0.4
         return score
     }
 
-    /**
-     * Clusters OCR boxes into horizontal lines using vertical overlap + horizontal-overlap guards
-     * so stacked column headers ("S.NO", "PERIOD", "ASSEMBLY") never merge into Period 1.
-     */
-    private fun clusterIntoHorizontalLines(pieces: List<OcrTextPiece>): List<String> {
+    private fun clusterIntoHorizontalLines(
+        pieces: List<OcrTextPiece>,
+        horizontalDividers: List<Int>
+    ): List<String> {
         val heights = pieces.map { it.height }.sorted()
         val medianHeight = heights[heights.size / 2].toFloat().coerceAtLeast(10f)
 
@@ -231,6 +290,17 @@ object BellNoticeParser {
 
             for (cluster in rowClusters) {
                 val clusterAvgY = cluster.map { it.centerY }.average().toFloat()
+
+                // Never merge two pieces separated by a pixel-detected horizontal table divider line
+                if (horizontalDividers.isNotEmpty()) {
+                    val minY = minOf(piece.centerY, clusterAvgY)
+                    val maxY = maxOf(piece.centerY, clusterAvgY)
+                    val separatedByBorder = horizontalDividers.any { hy ->
+                        hy > minY + 2f && hy < maxY - 2f
+                    }
+                    if (separatedByBorder) continue
+                }
+
                 val clusterTop = cluster.minOf { it.top }
                 val clusterBottom = cluster.maxOf { it.bottom }
                 val clusterHeight = (clusterBottom - clusterTop).coerceAtLeast(1)
@@ -239,7 +309,6 @@ object BellNoticeParser {
                 val minH = minOf(piece.height, clusterHeight).coerceAtLeast(1).toFloat()
                 val yOverlapRatio = yOverlap / minH
 
-                // Check if this piece sits directly below/above an existing piece in the SAME column
                 val sharesColumnHorizontally = cluster.any { other ->
                     val xOverlap = minOf(piece.right, other.right) - maxOf(piece.left, other.left)
                     val minW = minOf(piece.width, other.width).coerceAtLeast(1)
@@ -248,10 +317,8 @@ object BellNoticeParser {
 
                 val centerDist = abs(piece.centerY - clusterAvgY)
                 val canJoin = if (sharesColumnHorizontally) {
-                    // Same column: only merge if boxes virtually coincide on the same text line
                     yOverlapRatio >= 0.65f && centerDist <= medianHeight * 0.30f
                 } else {
-                    // Different columns on the same row: allow overlap OR tight baseline match
                     yOverlapRatio >= 0.25f || centerDist <= medianHeight * 0.56f
                 }
 
@@ -278,7 +345,7 @@ object BellNoticeParser {
     private data class ParsedTimeToken(
         val hour: Int,
         val minute: Int,
-        val explicitMeridiem: String?, // "AM", "PM", or null
+        val explicitMeridiem: String?,
         val startIndex: Int,
         val endIndex: Int
     ) {
@@ -288,12 +355,11 @@ object BellNoticeParser {
                 "AM" -> if (hour == 12) 0 else if (hour in 1..11) hour else return null
                 "PM" -> if (hour == 12) 12 else if (hour in 1..11) hour + 12 else return null
                 else -> when {
-                    hour in 1..6 -> hour + 12 // Afternoon school hours without AM/PM
+                    hour in 1..6 -> hour + 12
                     else -> hour
                 }
             }
             var total = baseHour * 60 + minute
-            // Monotonic afternoon safeguard when AM/PM was dropped by OCR (e.g. "01:00" after "12:30")
             if (explicitMeridiem == null && minPreviousMinutes != null && total < minPreviousMinutes && hour in 1..11 && (total + 12 * 60) < 24 * 60) {
                 total += 12 * 60
             }
@@ -313,7 +379,10 @@ object BellNoticeParser {
         val rawLine: String
     )
 
-    internal fun parseLines(lines: List<String>): BellNoticeParseResult {
+    internal fun parseLines(
+        lines: List<String>,
+        includeSnackBreak: Boolean = false
+    ): BellNoticeParseResult {
         var detectedWefDate: String? = null
         val slots = mutableListOf<BellSlot>()
         val warnings = mutableListOf<String>()
@@ -338,7 +407,6 @@ object BellNoticeParser {
                 }
             }
 
-            // Support two-column bell notices where 2 slots share one horizontal line (4+ time tokens)
             val matches = TIME_TOKEN_REGEX.findAll(normalized).toList()
             if (matches.size >= 4) {
                 val splitAt = matches[1].range.last + 1
@@ -396,7 +464,6 @@ object BellNoticeParser {
                 continue
             }
 
-            // Deduplicate if the same slot was parsed twice
             val alreadyExists = slots.any {
                 (meta.periodIndex != null && it.k == meta.periodIndex) ||
                     (meta.periodIndex == null && it.t == meta.type && it.s == startMin)
@@ -415,20 +482,26 @@ object BellNoticeParser {
             }
         }
 
-        // Smart Period 1 & missing-period recovery from unclassified timed rows (e.g. blurred/header-merged label)
+        // Smart Period I / VIII / interior recovery from unclassified timed rows (never recovers breaks as periods!)
         recoverMissingPeriods(slots, unclassifiedRows, warnings)
 
-        val sorted = slots.sortedBy { it.s }
-        if (sorted.size < 4) {
+        val allSorted = slots.sortedBy { it.s }
+        val hasSnackBreak = allSorted.any { isSnackOrFoodBreakSlot(it) }
+        val visibleSlots = filterSlotsForSnackBreak(allSorted, includeSnackBreak)
+
+        if (visibleSlots.size < 4) {
             return BellNoticeParseResult(
                 success = false,
-                slots = sorted,
-                errorMessage = "Only found ${sorted.size} bell slot(s). Make sure the photo or text clearly shows period names and start/end times.",
+                slots = visibleSlots,
+                allDetectedSlots = allSorted,
+                hasSnackBreakDetected = hasSnackBreak,
+                includeSnackBreak = includeSnackBreak,
+                errorMessage = "Only found ${visibleSlots.size} bell slot(s). Try Rotate, Crop, or AI Vision scan.",
                 rawOcrLines = lines
             )
         }
 
-        val firstStartLabel = ScheduleEngine.formatMinutesClock(sorted.first().s, use24h = false)
+        val firstStartLabel = ScheduleEngine.formatMinutesClock(visibleSlots.first().s, use24h = false)
         val suggestedName = if (!detectedWefDate.isNullOrBlank()) {
             val shortDate = detectedWefDate.split(" ").take(2).joinToString(" ")
                 .lowercase(Locale.ROOT)
@@ -440,31 +513,41 @@ object BellNoticeParser {
 
         return BellNoticeParseResult(
             success = true,
-            slots = sorted,
+            slots = visibleSlots,
+            allDetectedSlots = allSorted,
+            hasSnackBreakDetected = hasSnackBreak,
+            includeSnackBreak = includeSnackBreak,
             suggestedPresetName = suggestedName,
             warnings = warnings,
             rawOcrLines = lines
         )
     }
 
-    /**
-     * Recovers Period I (or any missing period slot) when an OCR row had valid start/end times
-     * sitting chronologically right in the expected slot position, but its label was blurred or
-     * stripped by table borders.
-     */
+    private fun isNonPeriodUnclassifiedLine(rawLine: String): Boolean {
+        val lower = rawLine.lowercase(Locale.ROOT)
+        return SNACK_BREAK_KEYWORDS.any { lower.contains(it) } ||
+            lower.contains("recess") ||
+            lower.contains("lunch") ||
+            lower.contains("launch") ||
+            lower.contains("break") ||
+            lower.contains("interval") ||
+            IGNORE_KEYWORDS.any { lower.contains(it) }
+    }
+
     private fun recoverMissingPeriods(
         slots: MutableList<BellSlot>,
         unclassifiedRows: List<UnclassifiedTimedRow>,
         warnings: MutableList<String>
     ) {
-        if (unclassifiedRows.isEmpty()) return
+        val cleanCandidates = unclassifiedRows.filterNot { isNonPeriodUnclassifiedLine(it.rawLine) }
+        if (cleanCandidates.isEmpty()) return
         val used = mutableSetOf<UnclassifiedTimedRow>()
 
-        // 1) Recover missing Period I sitting right before Period II
+        // 1) Recover missing Period I sitting right before Period II (e.g. lone serif "I" dropped by OCR)
         val hasP1 = slots.any { it.k == 0 }
         val p2 = slots.firstOrNull { it.k == 1 }
         if (!hasP1 && p2 != null) {
-            val candidate = unclassifiedRows
+            val candidate = cleanCandidates
                 .filter { row ->
                     val dur = row.endMin - row.startMin
                     dur in 20..65 &&
@@ -493,7 +576,7 @@ object BellNoticeParser {
             if (slots.any { it.k == k }) continue
             val prev = slots.firstOrNull { it.k == k - 1 } ?: continue
             val next = slots.firstOrNull { it.k == k + 1 } ?: continue
-            val candidate = unclassifiedRows
+            val candidate = cleanCandidates
                 .filter { row ->
                     row !in used &&
                         (row.endMin - row.startMin) in 20..65 &&
@@ -516,6 +599,34 @@ object BellNoticeParser {
                 warnings.add("Recovered Period ${DefaultSeedData.ROMAN_PERIODS[k]} from an unclear row label — please verify below.")
             }
         }
+
+        // 3) Recover missing Period VIII sitting right after Period VII
+        val hasP8 = slots.any { it.k == 7 }
+        val p7 = slots.firstOrNull { it.k == 6 }
+        if (!hasP8 && p7 != null) {
+            val candidate = cleanCandidates
+                .filter { row ->
+                    row !in used &&
+                        (row.endMin - row.startMin) in 20..65 &&
+                        row.startMin >= p7.e - 2 &&
+                        row.startMin <= p7.e + 10 &&
+                        slots.none { existing -> row.startMin < existing.e && row.endMin > existing.s }
+                }
+                .minByOrNull { abs(it.startMin - p7.e) }
+            if (candidate != null) {
+                slots.add(
+                    BellSlot(
+                        n = DefaultSeedData.ROMAN_PERIODS[7],
+                        t = SlotType.PERIOD,
+                        k = 7,
+                        s = candidate.startMin,
+                        e = candidate.endMin
+                    )
+                )
+                used.add(candidate)
+                warnings.add("Recovered Period VIII from an unclear row label — please verify below.")
+            }
+        }
     }
 
     private fun classifySlotLabel(rawLabel: String): SlotMeta? {
@@ -529,15 +640,13 @@ object BellNoticeParser {
                 return SlotMeta("Zero period", SlotType.READING, null)
             lower.contains("reading") ->
                 return SlotMeta("Reading time", SlotType.READING, null)
-            lower.contains("food") || lower.contains("short break") || lower.contains("snack") ||
-                lower.contains("tiffin") || lower.contains("fruit break") || lower.contains("tea break") ->
-                return SlotMeta("Food break", SlotType.RECESS, null)
+            SNACK_BREAK_KEYWORDS.any { lower.contains(it) } || lower.contains("food") ->
+                return SlotMeta("Snack / Food break", SlotType.RECESS, null)
             lower.contains("recess") || lower.contains("lunch") || lower.contains("launch") ||
                 lower.contains("break") || lower.contains("interval") || lower.contains("mid day") ->
                 return SlotMeta("Recess / Lunch", SlotType.RECESS, null)
         }
 
-        // 1. Explicit "Period X" or "X Period" (handles "Period 1", "1st Period", "2. Period I", "I Period", "P-1")
         PERIOD_AFTER_WORD_REGEX.find(rawLabel)?.let { match ->
             matchPeriodIndex(match.groupValues[1])?.let { idx ->
                 return SlotMeta(DefaultSeedData.ROMAN_PERIODS[idx], SlotType.PERIOD, idx)
@@ -549,7 +658,6 @@ object BellNoticeParser {
             }
         }
 
-        // 2. Strip table header noise words (if header bled into row) & duration noise, then inspect tokens
         val withoutNoise = DURATION_NOISE_REGEX.replace(rawLabel, " ")
             .let { HEADER_NOISE_REGEX.replace(it, " ") }
             .replace(Regex("[^A-Za-z0-9|!\\s]"), " ")
@@ -559,14 +667,11 @@ object BellNoticeParser {
         val tokens = withoutNoise.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return null
 
-        // Single clean token: e.g. "I", "1", "1st", "First", "01"
         if (tokens.size == 1) {
             val idx = matchPeriodIndex(tokens.first()) ?: return null
             return SlotMeta(DefaultSeedData.ROMAN_PERIODS[idx], SlotType.PERIOD, idx)
         }
 
-        // Multiple tokens (e.g. "S.No 2  I" or "1  1st" or "2  II"): prefer the RIGHTMOST valid period token
-        // so a leading serial number column never overrides the actual period column!
         for (tok in tokens.asReversed()) {
             val idx = matchPeriodIndex(tok)
             if (idx != null) {
@@ -581,7 +686,6 @@ object BellNoticeParser {
         val cleaned = token.trim().trimEnd('.', ':', '-', ')')
         if (cleaned.isEmpty()) return null
         val upper = cleaned.uppercase(Locale.ROOT)
-        // Check English ordinal words before replacing 'L' -> 'I'
         when (upper) {
             "FIRST" -> return 0
             "SECOND" -> return 1
@@ -595,7 +699,7 @@ object BellNoticeParser {
 
         val normalized = upper
             .removePrefix("P")
-            .replace('L', 'I') // OCR frequently reads capital I as lowercase l
+            .replace('L', 'I')
             .replace('|', 'I')
             .replace('!', 'I')
             .replace("V111", "VIII")
@@ -638,10 +742,6 @@ object BellNoticeParser {
         return shiftAllSlots(sorted, delta)
     }
 
-    /**
-     * Updates a slot's start/end time. When [autoChain] is true, every subsequent slot ripples
-     * smoothly from the updated slot's end time while keeping each slot's individual duration.
-     */
     fun updateSlotTimes(
         slots: List<BellSlot>,
         index: Int,

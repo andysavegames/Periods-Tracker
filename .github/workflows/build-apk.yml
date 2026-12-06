@@ -88,7 +88,7 @@ jobs:
               if requested_stable_code > published_stable_code:
                   build_stable = True
                   next_stable_code = requested_stable_code
-                  if published_debug_code == 0:
+                  if published_debug_code == 0 or bool(channel_cfg.get("alsoBuildDebug", False)):
                       build_debug = True
               else:
                   build_debug = True
@@ -180,12 +180,29 @@ jobs:
         if: steps.plan.outputs.build_debug == 'true'
         run: |
           set -euo pipefail
+          if [ -f app/google-services.json ]; then
+            mkdir -p app/src/debug
+            python3 - <<'PY'
+          import json
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              cfg = json.load(f)
+          for client in cfg.get("client", []):
+              aci = client.get("client_info", {}).get("android_client_info", {})
+              pkg = aci.get("package_name", "")
+              if pkg and not pkg.endswith(".debug"):
+                  aci["package_name"] = pkg + ".debug"
+          with open("app/src/debug/google-services.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f, indent=2)
+          PY
+          fi
+          trap 'rm -f app/src/debug/google-services.json' EXIT
           gradle assembleDebug \
             -PappVersionCode="${{ steps.plan.outputs.debug_code }}" \
             -PappVersionName="${{ steps.plan.outputs.debug_version }}" \
             -PdebugAppIdSuffix=".debug" \
             -PupdateChannel="debug" \
             --no-daemon
+          rm -f app/src/debug/google-services.json
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/${{ steps.plan.outputs.debug_apk }}"
 
@@ -323,7 +340,7 @@ jobs:
                   json.dump(data, f, indent=2)
                   f.write("\n")
               with open("release-channel.json", "w", encoding="utf-8") as f:
-                  json.dump({"stableReleaseNumber": stable_code, "stableNotes": ""}, f, indent=2)
+                  json.dump({"stableReleaseNumber": stable_code, "alsoBuildDebug": False, "stableNotes": ""}, f, indent=2)
                   f.write("\n")
           PY
 

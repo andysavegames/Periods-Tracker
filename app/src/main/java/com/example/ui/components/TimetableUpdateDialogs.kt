@@ -24,12 +24,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -162,7 +166,12 @@ fun PasteTimetableTextDialog(
 fun ParsedTimetableReviewDialog(
     result: TimetableGridParseResult,
     onDismiss: () -> Unit,
-    onApply: (grid: Map<String, List<String>>, updatedTeacherName: String?) -> Unit
+    onApply: (grid: Map<String, List<String>>, updatedTeacherName: String?) -> Unit,
+    hasActivePhoto: Boolean = false,
+    isRescanning: Boolean = false,
+    onRotateAndRescan: (() -> Unit)? = null,
+    onOpenCropRotate: (() -> Unit)? = null,
+    onScanWithAiVision: (() -> Unit)? = null
 ) {
     val editableGrid = remember(result) {
         mutableStateMapOf<Int, List<String>>().apply {
@@ -248,7 +257,12 @@ fun ParsedTimetableReviewDialog(
                             color = Color.White
                         )
                         Text(
-                            text = "$totalClasses classes detected  •  Tap any cell to edit",
+                            text = buildString {
+                                append("$totalClasses classes  •  ${result.scanEngineLabel}")
+                                if (result.appliedRotationDegrees != 0) {
+                                    append(" (${result.appliedRotationDegrees}°)")
+                                }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = BusYellow
                         )
@@ -262,6 +276,13 @@ fun ParsedTimetableReviewDialog(
                     }
                 }
 
+                if (isRescanning) {
+                    LinearProgressIndicator(
+                        color = BusYellow,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 // Scrollable body
                 Column(
                     modifier = Modifier
@@ -270,6 +291,80 @@ fun ParsedTimetableReviewDialog(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (hasActivePhoto) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Not accurate? Rotate, crop tightly, or try optional AI Vision:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (onRotateAndRescan != null) {
+                                        OutlinedButton(
+                                            onClick = onRotateAndRescan,
+                                            enabled = !isRescanning,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("timetable_review_rotate_rescan_button")
+                                        ) {
+                                            Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Rotate", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
+                                    }
+                                    if (onOpenCropRotate != null) {
+                                        OutlinedButton(
+                                            onClick = onOpenCropRotate,
+                                            enabled = !isRescanning,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(0.85f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("timetable_review_crop_button")
+                                        ) {
+                                            Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Crop", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
+                                    }
+                                    if (onScanWithAiVision != null) {
+                                        Button(
+                                            onClick = onScanWithAiVision,
+                                            enabled = !isRescanning,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = BusYellow,
+                                                contentColor = BusYellowDarkInk
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1.1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("timetable_review_ai_vision_button")
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("AI Vision", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (result.warnings.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),

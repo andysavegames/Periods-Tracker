@@ -19,6 +19,7 @@ import com.example.domain.ComputerLabComparator
 import com.example.domain.ComputerLabLiveStatus
 import com.example.domain.ExportableClassNotes
 import com.example.domain.ExportableDayReminder
+import com.example.domain.GeminiVisionScanner
 import com.example.domain.GitHubUpdateChecker
 import com.example.domain.HeroStyle
 import com.example.domain.LabFreeRule
@@ -34,10 +35,12 @@ import com.example.domain.OcrTextPiece
 import com.example.domain.OnboardingStep
 import com.example.domain.OnboardingValidator
 import com.example.domain.OnboardingWizardState
+import com.example.domain.DetectedTableGrid
 import com.example.domain.SavedNotesFilter
 import com.example.domain.ScheduleEngine
 import com.example.domain.SpreadsheetImporter
 import com.example.domain.SyllabusSyncEngine
+import com.example.domain.TableGridDetector
 import com.example.domain.TimetableGridParser
 import com.example.domain.UpdateChannel
 import com.example.domain.UpdateCheckResult
@@ -1587,8 +1590,11 @@ class PeriodTimerAcceptanceTest {
         assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7), periodIndices)
         // Period I start must be 07:50 (470 min), NOT skipped!
         assertEquals(7 * 60 + 50, bellResult.slots.first { it.k == 0 }.s)
-        // Both Food Break and Recess/Lunch breaks captured
-        assertEquals(2, bellResult.slots.count { it.t == SlotType.RECESS })
+        // Food Break is excluded by default (Snack/Food Break toggle is OFF) while Launch/Recess stays; enabling includes both
+        assertTrue(bellResult.hasSnackBreakDetected)
+        assertEquals(1, bellResult.slots.count { it.t == SlotType.RECESS })
+        val withSnack = BellNoticeParser.withSnackBreakIncluded(bellResult, includeSnackBreak = true)
+        assertEquals(2, withSnack.slots.count { it.t == SlotType.RECESS })
 
         // 3. Smart Period 1 recovery when Period 1's label is completely smudged/missing before Period 2
         val smudgedP1Text = """
@@ -1731,6 +1737,324 @@ class PeriodTimerAcceptanceTest {
         assertTrue(rules.contains("androidx.work.impl.WorkDatabase_Impl"))
         assertTrue(rules.contains("androidx.versionedparcelable.VersionedParcelable"))
         assertTrue(rules.contains("kotlin.reflect.jvm.internal.ReflectionFactoryImpl"))
+    }
+
+    @Test
+    fun check46_kvFourColumnBellNotice_recoversPeriodI_recess_andReadingTime() {
+        // Simulates Image 3: KENDRIYA VIDYALAYA SECL CHIRIMIRI 4-column bell timing table
+        // Including the realistic OCR failure mode where Period "I" is misread or dropped on the 07:50AM row
+        fun piece(text: String, left: Int, top: Int, right: Int, bottom: Int) =
+            OcrTextPiece(text = text, left = left, top = top, bottom = bottom, right = right)
+
+        val pieces = listOf(
+            piece("KENDRIYA VIDYALAYA SECL CHIRIMIRI", 100, 10, 620, 40),
+            piece("BELL TIMING(W.E.F. 18/11/2026)", 160, 50, 560, 80),
+            piece("TEACHER'S ARRIVAL : 07:15 AM", 160, 90, 560, 118),
+            piece("STUDENT'S ARRIVAL : 07:20 AM", 160, 128, 560, 156),
+            piece("MORNING ASSEMBLY : 07:30AM-07:50AM", 120, 166, 600, 196),
+            piece("PERIOD", 40, 230, 150, 260),
+            piece("TIMING", 360, 230, 500, 260),
+            // Period I row with dropped/thin "I" token — must still be recovered as Period I (07:50-08:30)!
+            piece("07:50AM", 200, 274, 340, 304),
+            piece("TO", 410, 274, 460, 304),
+            piece("08:30AM", 540, 274, 680, 304),
+            // Period II
+            piece("II", 80, 318, 115, 348),
+            piece("08:30AM", 200, 318, 340, 348),
+            piece("TO", 410, 318, 460, 348),
+            piece("09:10AM", 540, 318, 680, 348),
+            // Period III
+            piece("III", 75, 362, 120, 392),
+            piece("09:10AM", 200, 362, 340, 392),
+            piece("TO", 410, 362, 460, 392),
+            piece("9:50AM", 545, 362, 675, 392),
+            // Period IV
+            piece("IV", 78, 406, 118, 436),
+            piece("9:50AM", 205, 406, 335, 436),
+            piece("TO", 410, 406, 460, 436),
+            piece("10:30AM", 540, 406, 680, 436),
+            // RECESS
+            piece("RECESS", 45, 450, 155, 480),
+            piece("10:30AM", 200, 450, 340, 480),
+            piece("TO", 410, 450, 460, 480),
+            piece("11:00AM", 540, 450, 680, 480),
+            // Period V
+            piece("V", 85, 494, 110, 524),
+            piece("11:00AM", 200, 494, 340, 524),
+            piece("TO", 410, 494, 460, 524),
+            piece("11:35AM", 540, 494, 680, 524),
+            // Period VI
+            piece("VI", 80, 538, 115, 568),
+            piece("11:35AM", 200, 538, 340, 568),
+            piece("TO", 410, 538, 460, 568),
+            piece("12:10PM", 540, 538, 680, 568),
+            // Period VII
+            piece("VII", 75, 582, 120, 612),
+            piece("12:10PM", 200, 582, 340, 612),
+            piece("TO", 410, 582, 460, 612),
+            piece("12:45PM", 540, 582, 680, 612),
+            // Period VIII
+            piece("VIII", 70, 626, 125, 656),
+            piece("12:45PM", 200, 626, 340, 656),
+            piece("TO", 410, 626, 460, 656),
+            piece("01:20PM", 540, 626, 680, 656),
+            // Reading time
+            piece("READING TIME: 01:20PM TO 01:40PM", 120, 670, 620, 700)
+        )
+        val rowDividers = listOf(45, 85, 123, 161, 210, 267, 311, 355, 399, 443, 487, 531, 575, 619, 663, 708)
+
+        val result = BellNoticeParser.parseOcrPieces(
+            pieces = pieces,
+            includeSnackBreak = false,
+            horizontalDividers = rowDividers
+        )
+        assertTrue("Expected successful KV bell parse: ${result.errorMessage}", result.success)
+        assertEquals(11, result.slots.size)
+
+        val assembly = result.slots.first { it.t == SlotType.ASSEMBLY }
+        assertEquals(7 * 60 + 30, assembly.s)
+        assertEquals(7 * 60 + 50, assembly.e)
+
+        val periods = result.slots.filter { it.t == SlotType.PERIOD }.sortedBy { it.k }
+        assertEquals(8, periods.size)
+        assertEquals(0, periods[0].k)
+        assertEquals(7 * 60 + 50, periods[0].s)
+        assertEquals(8 * 60 + 30, periods[0].e)
+        assertEquals(7, periods[7].k)
+        assertEquals(12 * 60 + 45, periods[7].s)
+        assertEquals(13 * 60 + 20, periods[7].e)
+
+        val recess = result.slots.first { it.t == SlotType.RECESS }
+        assertEquals(10 * 60 + 30, recess.s)
+        assertEquals(11 * 60, recess.e)
+
+        val reading = result.slots.first { it.t == SlotType.READING }
+        assertEquals(13 * 60 + 20, reading.s)
+        assertEquals(13 * 60 + 40, reading.e)
+    }
+
+    @Test
+    fun check47_snackAndFoodBreak_defaultOff_neverPeriod_andLiveToggleWorks() {
+        assertFalse("AppData.snackBreakEnabled must default to false", AppData().snackBreakEnabled)
+
+        val noticeText = """
+            MORNING ASSEMBLY 07:30AM - 07:50AM
+            PERIOD I 07:50AM - 08:30AM
+            PERIOD II 08:30AM - 09:10AM
+            SNACK / BREAKFAST BREAK 09:10AM - 09:20AM
+            PERIOD III 09:20AM - 10:00AM
+            PERIOD IV 10:00AM - 10:40AM
+            FOOD BREAK 10:40AM - 10:50AM
+            RECESS 10:50AM - 11:20AM
+            PERIOD V 11:20AM - 11:55AM
+            PERIOD VI 11:55AM - 12:30PM
+            PERIOD VII 12:30PM - 01:05PM
+            PERIOD VIII 01:05PM - 01:40PM
+        """.trimIndent()
+
+        // Default OFF: snack & food breaks are excluded and NEVER treated as teaching periods
+        val offResult = BellNoticeParser.parseRawText(noticeText, includeSnackBreak = false)
+        assertTrue(offResult.success)
+        assertTrue("Should flag that snack/food breaks were detected", offResult.hasSnackBreakDetected)
+        assertFalse(offResult.includeSnackBreak)
+
+        val offPeriods = offResult.slots.filter { it.t == SlotType.PERIOD }
+        assertEquals("Exactly 8 teaching periods I..VIII", 8, offPeriods.size)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7), offPeriods.map { it.k })
+        assertTrue(
+            "Snack / Food break must be excluded when toggle is OFF",
+            offResult.slots.none { BellNoticeParser.isSnackOrFoodBreakSlot(it) }
+        )
+        assertTrue(
+            "Main Recess must still be present when snack toggle is OFF",
+            offResult.slots.any { it.t == SlotType.RECESS && !BellNoticeParser.isSnackOrFoodBreakSlot(it) }
+        )
+
+        // Live toggle ON via withSnackBreakIncluded: snack & food breaks appear as RECESS (never PERIOD!)
+        val onResult = BellNoticeParser.withSnackBreakIncluded(offResult, includeSnackBreak = true)
+        assertTrue(onResult.includeSnackBreak)
+        val onSnackSlots = onResult.slots.filter { BellNoticeParser.isSnackOrFoodBreakSlot(it) }
+        assertEquals(2, onSnackSlots.size)
+        assertTrue(onSnackSlots.all { it.t == SlotType.RECESS && it.k == null })
+        assertEquals(8, onResult.slots.count { it.t == SlotType.PERIOD })
+    }
+
+    @Test
+    fun check48_tableGridDetector_andBorderLockedTimetableParsing_withVerticalLunchColumn() {
+        // Build synthetic 500x260 luminance image of a 10-column (DAY, I, II, III, IV, LUNCH, V, VI, VII, VIII) x 7-row table
+        val w = 500
+        val h = 260
+        val luma = IntArray(w * h) { 245 } // white paper background
+
+        // Column X borders: DAY(10..70), I(70..115), II(115..160), III(160..205), IV(205..250), LUNCH(250..278), V(278..328), VI(328..378), VII(378..428), VIII(428..488)
+        val vLines = listOf(10, 70, 115, 160, 205, 250, 278, 328, 378, 428, 488)
+        // Row Y borders: Header(20..50), Mon(50..82), Tue(82..114), Wed(114..146), Thu(146..178), Fri(178..210), Sat(210..242)
+        val hLines = listOf(20, 50, 82, 114, 146, 178, 210, 242)
+
+        // Draw vertical borders
+        for (x in vLines) {
+            for (y in hLines.first()..hLines.last()) {
+                luma[y * w + x] = 30
+                if (x + 1 < w) luma[y * w + x + 1] = 30
+            }
+        }
+        // Draw horizontal borders (skip interior horizontal lines inside LUNCH column 250..278!)
+        for ((rIdx, y) in hLines.withIndex()) {
+            val isOuter = (rIdx == 0 || rIdx == hLines.lastIndex)
+            for (x in vLines.first()..vLines.last()) {
+                if (!isOuter && x in 252..276) continue
+                luma[y * w + x] = 30
+                if (y + 1 < h) luma[(y + 1) * w + x] = 30
+            }
+        }
+
+        val detected = TableGridDetector.detectFromLuminance(w, h, luma)
+        assertTrue("Expected usable timetable columns, got ${detected.verticalLines}", detected.hasUsableTimetableColumns)
+        assertTrue("Expected usable timetable rows, got ${detected.horizontalLines}", detected.hasUsableTimetableRows)
+        assertEquals(11, detected.verticalLines.size)
+        assertEquals(8, detected.horizontalLines.size)
+
+        // Verify LUNCH column (interval index 5: 250..278) has low interior horizontal coverage
+        assertTrue(
+            "Merged LUNCH column coverage should be < 0.35, was ${detected.columnInternalHorizontalCoverage[5]}",
+            detected.columnInternalHorizontalCoverage[5] < 0.35f
+        )
+
+        // Now feed OCR boxes positioned inside those exact cells (matching Image 1's layout!)
+        fun box(text: String, colIdx: Int, rowIdx: Int, subLine: Int = 0): OcrBoxPiece {
+            val x1 = vLines[colIdx] + 4
+            val x2 = vLines[colIdx + 1] - 4
+            val yTop = hLines[rowIdx] + 4 + subLine * 12
+            return OcrBoxPiece(text, x1, yTop, x2, yTop + 10)
+        }
+
+        val ocrPieces = listOf(
+            OcrBoxPiece("COMPUTER INSTRUCTOR", 12, 2, 180, 16),
+            // Header row (rowIdx = 0)
+            box("DAY", 0, 0),
+            box("I", 1, 0), box("II", 2, 0), box("III", 3, 0), box("IV", 4, 0),
+            box("V", 6, 0), box("VI", 7, 0), box("VII", 8, 0), box("VIII", 9, 0),
+            // Vertical LUNCH letters in column 5
+            OcrBoxPiece("L", 260, 88, 270, 100),
+            OcrBoxPiece("U", 260, 110, 270, 122),
+            OcrBoxPiece("N", 260, 132, 270, 144),
+            OcrBoxPiece("C", 260, 154, 270, 166),
+            OcrBoxPiece("H", 260, 176, 270, 188),
+            // Monday (rowIdx = 1)
+            box("MONDAY", 0, 1),
+            box("COMPUTER", 2, 1, 0), box("5A", 2, 1, 1),
+            box("ART", 3, 1, 0), box("2B", 3, 1, 1),
+            box("COMPUTER", 4, 1, 0), box("3A", 4, 1, 1),
+            box("COMPUTER", 7, 1, 0), box("4A", 7, 1, 1),
+            box("ART", 8, 1, 0), box("1B", 8, 1, 1),
+            box("LIBRARY", 9, 1, 0), box("5A", 9, 1, 1),
+            // Tuesday (rowIdx = 2)
+            box("TUESDAY", 0, 2),
+            box("COMPUTER", 1, 2, 0), box("3B", 1, 2, 1),
+            box("COMPUTER", 2, 2, 0), box("4B", 2, 2, 1),
+            box("LIBRARY", 3, 2, 0), box("5B", 3, 2, 1),
+            box("COMPUTER", 4, 2, 0), box("5B", 4, 2, 1),
+            box("ART", 7, 2, 0), box("2B", 7, 2, 1),
+            box("VE", 9, 2, 0), box("6A", 9, 2, 1),
+            // Saturday (rowIdx = 6)
+            box("SATURDAY", 0, 6),
+            box("CLA", 1, 6, 0), box("3A", 1, 6, 1),
+            box("LIBRARY", 3, 6, 0), box("1B", 3, 6, 1),
+            box("COMPUTER", 4, 6, 0), box("3A", 4, 6, 1),
+            box("ART", 6, 6, 0), box("3A", 6, 6, 1),
+            box("ART", 7, 6, 0), box("4A", 7, 6, 1),
+            box("LIBRARY", 9, 6, 0), box("1A", 9, 6, 1)
+        )
+
+        val parsed = TimetableGridParser.parseOcrPieces(ocrPieces, detected)
+        assertTrue("Expected successful border-locked parse: ${parsed.errorMessage}", parsed.success)
+        assertEquals("COMPUTER INSTRUCTOR", parsed.detectedHeaderTitle)
+
+        // Monday: [free, COMPUTER 5A, ART 2B, COMPUTER 3A, free, COMPUTER 4A, ART 1B, LIBRARY 5A]
+        val mon = parsed.grid["1"]!!
+        assertEquals("", mon[0])
+        assertEquals("COMPUTER 5A", mon[1])
+        assertEquals("ART 2B", mon[2])
+        assertEquals("COMPUTER 3A", mon[3])
+        assertEquals("", mon[4])
+        assertEquals("COMPUTER 4A", mon[5])
+        assertEquals("ART 1B", mon[6])
+        assertEquals("LIBRARY 5A", mon[7])
+
+        // Tuesday: [COMPUTER 3B, COMPUTER 4B, LIBRARY 5B, COMPUTER 5B, free, ART 2B, free, VE 6A]
+        val tue = parsed.grid["2"]!!
+        assertEquals("COMPUTER 3B", tue[0])
+        assertEquals("COMPUTER 4B", tue[1])
+        assertEquals("LIBRARY 5B", tue[2])
+        assertEquals("COMPUTER 5B", tue[3])
+        assertEquals("", tue[4])
+        assertEquals("ART 2B", tue[5])
+        assertEquals("", tue[6])
+        assertEquals("VE 6A", tue[7])
+
+        // Saturday: [CLA 3A, free, LIBRARY 1B, COMPUTER 3A, ART 3A, ART 4A, free, LIBRARY 1A]
+        val sat = parsed.grid["6"]!!
+        assertEquals("CLA 3A", sat[0])
+        assertEquals("", sat[1])
+        assertEquals("LIBRARY 1B", sat[2])
+        assertEquals("COMPUTER 3A", sat[3])
+        assertEquals("ART 3A", sat[4])
+        assertEquals("ART 4A", sat[5])
+        assertEquals("", sat[6])
+        assertEquals("LIBRARY 1A", sat[7])
+    }
+
+    @Test
+    fun check49_geminiVisionJsonParsers_timetableAndBellWithSnackBreakToggle() {
+        val ttJson = """
+            {
+              "teacherTitle": "COMPUTER INSTRUCTOR",
+              "monday": ["", "COMPUTER 5A", "ART 2B", "COMPUTER 3A", "", "COMPUTER 4A", "ART 1B", "LIBRARY 5A"],
+              "tuesday": ["COMPUTER 3B", "COMPUTER 4B", "LIBRARY 5B", "COMPUTER 5B", "LUNCH", "ART 2B", "", "VE 6A"],
+              "wednesday": ["COMPUTER 3B", "COMPUTER 5A", "", "LIBRARY 3B", "ART 3A", "LIBRARY 5A", "ART 4B", ""],
+              "thursday": ["", "ART 1A", "COMPUTER 5B", "", "LIBRARY 1B", "COMPUTER 4B", "ART 2A", "VE 6B"],
+              "friday": ["", "LIBRARY 3A", "ART 1A", "", "ART 1B", "COMPUTER 4A", "GAMES 3A", ""],
+              "saturday": ["CLA 3A", "", "LIBRARY 1B", "COMPUTER 3A", "ART 3A", "ART 4A", "", "LIBRARY 1A"],
+              "warnings": ["Wednesday Period IV has handwritten 3B correction"]
+            }
+        """.trimIndent()
+
+        val ttParsed = GeminiVisionScanner.parseTimetableAiJson(ttJson, rotationDegrees = 270)
+        assertTrue(ttParsed.success)
+        assertEquals("AI Vision", ttParsed.scanEngineLabel)
+        assertEquals(270, ttParsed.appliedRotationDegrees)
+        assertEquals("COMPUTER INSTRUCTOR", ttParsed.detectedHeaderTitle)
+        assertEquals("COMPUTER 5A", ttParsed.grid["1"]!![1])
+        assertEquals("", ttParsed.grid["2"]!![4]) // LUNCH stripped cleanly
+        assertEquals("LIBRARY 3B", ttParsed.grid["3"]!![3]) // handwritten correction preserved
+        assertEquals("LIBRARY 1A", ttParsed.grid["6"]!![7])
+
+        val bellJson = """
+            {
+              "suggestedName": "18 Nov (7:30 AM)",
+              "slots": [
+                {"name": "Morning assembly", "category": "assembly", "periodNumber": 0, "start24h": "07:30", "end24h": "07:50"},
+                {"name": "I", "category": "period", "periodNumber": 1, "start24h": "07:50", "end24h": "08:30"},
+                {"name": "Snack / Food break", "category": "snack_break", "periodNumber": 0, "start24h": "09:10", "end24h": "09:20"},
+                {"name": "Recess / Lunch", "category": "recess", "periodNumber": 0, "start24h": "10:30", "end24h": "11:00"},
+                {"name": "Reading time", "category": "reading", "periodNumber": 0, "start24h": "13:20", "end24h": "13:40"}
+              ],
+              "warnings": []
+            }
+        """.trimIndent()
+
+        val offResult = GeminiVisionScanner.parseBellAiJson(bellJson, includeSnackBreak = false)
+        assertTrue(offResult.success)
+        assertTrue(offResult.hasSnackBreakDetected)
+        assertFalse(offResult.includeSnackBreak)
+        assertEquals(4, offResult.slots.size)
+        assertTrue(offResult.slots.none { BellNoticeParser.isSnackOrFoodBreakSlot(it) })
+
+        val onResult = BellNoticeParser.withSnackBreakIncluded(offResult, includeSnackBreak = true)
+        assertEquals(5, onResult.slots.size)
+        val snackSlot = onResult.slots.first { BellNoticeParser.isSnackOrFoodBreakSlot(it) }
+        assertEquals(SlotType.RECESS, snackSlot.t)
+        assertNull(snackSlot.k)
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

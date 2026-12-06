@@ -26,12 +26,14 @@ import com.example.domain.BellNoticeParseResult
 import com.example.domain.BellNoticeParser
 import com.example.domain.ComputerLabComparator
 import com.example.domain.ComputerLabLiveStatus
+import com.example.domain.GeminiVisionScanner
 import com.example.domain.GitHubReleaseInfo
 import com.example.domain.GitHubUpdateChecker
 import com.example.domain.LabFreeRule
 import com.example.domain.LiveSchedulePhase
 import com.example.domain.LiveScheduleState
 import com.example.domain.ModularBackupArchiver
+import com.example.domain.NormalizedCropRect
 import com.example.domain.NotesHierarchyBuilder
 import com.example.domain.NotesImportMode
 import com.example.domain.OnboardingGateState
@@ -80,6 +82,27 @@ data class PeriodEditTarget(
     val date: LocalDate,
     val periodIndex: Int,
     val defaultPermanent: Boolean = false
+)
+
+enum class PhotoScanTarget(val cropDialogTitle: String) {
+    TIMETABLE("Crop & Rotate Timetable Photo"),
+    BELL_NOTICE("Crop & Rotate Bell Notice"),
+    LAB_TEACHER("Crop & Rotate Teacher Timetable")
+}
+
+data class PhotoScanSession(
+    val target: PhotoScanTarget,
+    val uri: Uri,
+    val rotationDegrees: Int = 0,
+    val cropRect: NormalizedCropRect = NormalizedCropRect()
+)
+
+data class PhotoCropRequest(
+    val target: PhotoScanTarget,
+    val uri: Uri,
+    val initialRotationDegrees: Int = 0,
+    val initialCropRect: NormalizedCropRect = NormalizedCropRect(),
+    val hintMessage: String? = null
 )
 
 class PeriodTimerViewModel(application: Application) : AndroidViewModel(application) {
@@ -166,6 +189,15 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _pendingLabTeacherParse = MutableStateFlow<TimetableGridParseResult?>(null)
     val pendingLabTeacherParse: StateFlow<TimetableGridParseResult?> = _pendingLabTeacherParse.asStateFlow()
+
+    private val _activePhotoSession = MutableStateFlow<PhotoScanSession?>(null)
+    val activePhotoSession: StateFlow<PhotoScanSession?> = _activePhotoSession.asStateFlow()
+
+    private val _pendingPhotoCrop = MutableStateFlow<PhotoCropRequest?>(null)
+    val pendingPhotoCrop: StateFlow<PhotoCropRequest?> = _pendingPhotoCrop.asStateFlow()
+
+    private val _isAiVisionScanning = MutableStateFlow(false)
+    val isAiVisionScanning: StateFlow<Boolean> = _isAiVisionScanning.asStateFlow()
 
     private val _pendingBackupImport = MutableStateFlow<ParsedBackupArchive?>(null)
     val pendingBackupImport: StateFlow<ParsedBackupArchive?> = _pendingBackupImport.asStateFlow()
@@ -807,17 +839,54 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setSnackBreakEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateData { current -> current.copy(snackBreakEnabled = enabled) }
+            val pending = _pendingBellParse.value
+            if (pending != null) {
+                _pendingBellParse.value = BellNoticeParser.withSnackBreakIncluded(pending, enabled)
+            }
+            showMessage(
+                if (enabled) {
+                    "Snack / Food Break enabled for bell scans (never treated as a period)."
+                } else {
+                    "Snack / Food Break turned off (default — skipped during bell scans)."
+                }
+            )
+        }
+    }
+
     fun scanBellNoticeImage(uri: Uri) {
         viewModelScope.launch {
             _isScanningBellImage.value = true
+            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.BELL_NOTICE, uri)
+            val includeSnack = appData.value.snackBreakEnabled
             try {
                 val result = withContext(Dispatchers.IO) {
-                    BellNoticeOcrScanner.scanImageUri(getApplication<Application>().applicationContext, uri)
+                    BellNoticeOcrScanner.scanImageUri(
+                        context = getApplication<Application>().applicationContext,
+                        uri = uri,
+                        includeSnackBreak = includeSnack
+                    )
                 }
                 if (result.success) {
+                    _activePhotoSession.value = PhotoScanSession(
+                        target = PhotoScanTarget.BELL_NOTICE,
+                        uri = uri,
+                        rotationDegrees = result.appliedRotationDegrees,
+                        cropRect = NormalizedCropRect()
+                    )
+                    _pendingPhotoCrop.value = null
                     _pendingBellParse.value = result
                 } else {
-                    showMessage(result.errorMessage ?: "Could not read bell timings from image.")
+                    _pendingPhotoCrop.value = PhotoCropRequest(
+                        target = PhotoScanTarget.BELL_NOTICE,
+                        uri = uri,
+                        initialRotationDegrees = 0,
+                        initialCropRect = NormalizedCropRect(),
+                        hintMessage = result.errorMessage
+                            ?: "Auto-scan couldn't read all bell timings. Rotate or crop tightly around the table, then scan offline or with AI Vision."
+                    )
                 }
             } finally {
                 _isScanningBellImage.value = false
@@ -826,7 +895,13 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun parseBellNoticeText(rawText: String) {
-        val result = BellNoticeParser.parseRawText(rawText)
+        if (_activePhotoSession.value?.target == PhotoScanTarget.BELL_NOTICE) {
+            _activePhotoSession.value = null
+        }
+        val result = BellNoticeParser.parseRawText(
+            rawText = rawText,
+            includeSnackBreak = appData.value.snackBreakEnabled
+        )
         if (result.success) {
             _pendingBellParse.value = result
         } else {
@@ -836,6 +911,11 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissPendingBellParse() {
         _pendingBellParse.value = null
+        if (_activePhotoSession.value?.target == PhotoScanTarget.BELL_NOTICE &&
+            _pendingPhotoCrop.value?.target != PhotoScanTarget.BELL_NOTICE
+        ) {
+            _activePhotoSession.value = null
+        }
     }
 
     fun applyParsedBellSchedule(
@@ -847,6 +927,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             val updated = repo.applyParsedBellSchedule(targetPresetName, slots, activateForAllDays)
             syncSystemSurfaces(updated)
             _pendingBellParse.value = null
+            if (_activePhotoSession.value?.target == PhotoScanTarget.BELL_NOTICE) {
+                _activePhotoSession.value = null
+            }
             _showBackupNudge.value = true
             val nameLabel = targetPresetName?.trim().takeUnless { it.isNullOrEmpty() } ?: "Default"
             confirmBellTimingsInOnboarding("$nameLabel (${slots.size} slots)")
@@ -863,14 +946,32 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun scanTimetableImage(uri: Uri) {
         viewModelScope.launch {
             _isScanningTimetableImage.value = true
+            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.TIMETABLE, uri)
             try {
                 val result = withContext(Dispatchers.IO) {
-                    TimetableGridOcrScanner.scanImageUri(getApplication<Application>().applicationContext, uri)
+                    TimetableGridOcrScanner.scanImageUri(
+                        context = getApplication<Application>().applicationContext,
+                        uri = uri
+                    )
                 }
                 if (result.success) {
+                    _activePhotoSession.value = PhotoScanSession(
+                        target = PhotoScanTarget.TIMETABLE,
+                        uri = uri,
+                        rotationDegrees = result.appliedRotationDegrees,
+                        cropRect = NormalizedCropRect()
+                    )
+                    _pendingPhotoCrop.value = null
                     _pendingTimetableParse.value = result
                 } else {
-                    showMessage(result.errorMessage ?: "Could not read timetable grid from image.")
+                    _pendingPhotoCrop.value = PhotoCropRequest(
+                        target = PhotoScanTarget.TIMETABLE,
+                        uri = uri,
+                        initialRotationDegrees = 0,
+                        initialCropRect = NormalizedCropRect(),
+                        hintMessage = result.errorMessage
+                            ?: "Auto-scan couldn't read the timetable grid. Rotate upright or crop around the table, then scan offline or with AI Vision."
+                    )
                 }
             } finally {
                 _isScanningTimetableImage.value = false
@@ -879,6 +980,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun parseTimetableText(rawText: String) {
+        if (_activePhotoSession.value?.target == PhotoScanTarget.TIMETABLE) {
+            _activePhotoSession.value = null
+        }
         val result = TimetableGridParser.parsePastedText(rawText)
         if (result.success) {
             _pendingTimetableParse.value = result
@@ -889,6 +993,11 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissPendingTimetableParse() {
         _pendingTimetableParse.value = null
+        if (_activePhotoSession.value?.target == PhotoScanTarget.TIMETABLE &&
+            _pendingPhotoCrop.value?.target != PhotoScanTarget.TIMETABLE
+        ) {
+            _activePhotoSession.value = null
+        }
     }
 
     fun applyScannedWeeklyTimetable(
@@ -899,6 +1008,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             val updated = repo.replaceWeeklyTimetable(grid, updatedTeacherName)
             syncSystemSurfaces(updated)
             _pendingTimetableParse.value = null
+            if (_activePhotoSession.value?.target == PhotoScanTarget.TIMETABLE) {
+                _activePhotoSession.value = null
+            }
             _showBackupNudge.value = true
             val count = updated.tt.values.sumOf { row -> row.count { it.isNotBlank() } }
             _onboardingWizardState.value = _onboardingWizardState.value.copy(
@@ -928,14 +1040,32 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun scanLabTeacherTimetablePhoto(uri: Uri) {
         viewModelScope.launch {
             _isScanningLabTeacherImage.value = true
+            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.LAB_TEACHER, uri)
             try {
                 val result = withContext(Dispatchers.IO) {
-                    TimetableGridOcrScanner.scanImageUri(getApplication<Application>().applicationContext, uri)
+                    TimetableGridOcrScanner.scanImageUri(
+                        context = getApplication<Application>().applicationContext,
+                        uri = uri
+                    )
                 }
                 if (result.success) {
+                    _activePhotoSession.value = PhotoScanSession(
+                        target = PhotoScanTarget.LAB_TEACHER,
+                        uri = uri,
+                        rotationDegrees = result.appliedRotationDegrees,
+                        cropRect = NormalizedCropRect()
+                    )
+                    _pendingPhotoCrop.value = null
                     _pendingLabTeacherParse.value = result
                 } else {
-                    showMessage(result.errorMessage ?: "Could not read teacher timetable from image.")
+                    _pendingPhotoCrop.value = PhotoCropRequest(
+                        target = PhotoScanTarget.LAB_TEACHER,
+                        uri = uri,
+                        initialRotationDegrees = 0,
+                        initialCropRect = NormalizedCropRect(),
+                        hintMessage = result.errorMessage
+                            ?: "Auto-scan couldn't read the teacher timetable. Rotate upright or crop around the table, then scan offline or with AI Vision."
+                    )
                 }
             } finally {
                 _isScanningLabTeacherImage.value = false
@@ -944,6 +1074,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun parseLabTeacherTimetableText(rawText: String) {
+        if (_activePhotoSession.value?.target == PhotoScanTarget.LAB_TEACHER) {
+            _activePhotoSession.value = null
+        }
         val result = TimetableGridParser.parsePastedText(rawText)
         if (result.success) {
             _pendingLabTeacherParse.value = result
@@ -953,6 +1086,9 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openLabTeacherGridEditor() {
+        if (_activePhotoSession.value?.target == PhotoScanTarget.LAB_TEACHER) {
+            _activePhotoSession.value = null
+        }
         val current = appData.value
         val existingGrid = (1..6).associate { dayNum ->
             val key = dayNum.toString()
@@ -970,6 +1106,200 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissPendingLabTeacherParse() {
         _pendingLabTeacherParse.value = null
+        if (_activePhotoSession.value?.target == PhotoScanTarget.LAB_TEACHER &&
+            _pendingPhotoCrop.value?.target != PhotoScanTarget.LAB_TEACHER
+        ) {
+            _activePhotoSession.value = null
+        }
+    }
+
+    fun rotateAndRescanActivePhoto(target: PhotoScanTarget) {
+        val session = _activePhotoSession.value?.takeIf { it.target == target } ?: return
+        val nextDegrees = (session.rotationDegrees + 90) % 360
+        scanCroppedPhotoOffline(
+            target = target,
+            uri = session.uri,
+            rotationDegrees = nextDegrees,
+            cropRect = NormalizedCropRect()
+        )
+    }
+
+    fun openCropForActivePhoto(target: PhotoScanTarget) {
+        val session = _activePhotoSession.value?.takeIf { it.target == target } ?: return
+        _pendingPhotoCrop.value = PhotoCropRequest(
+            target = target,
+            uri = session.uri,
+            initialRotationDegrees = session.rotationDegrees,
+            initialCropRect = session.cropRect,
+            hintMessage = null
+        )
+    }
+
+    fun dismissPhotoCrop() {
+        _pendingPhotoCrop.value = null
+    }
+
+    fun scanCroppedPhotoOffline(
+        target: PhotoScanTarget,
+        uri: Uri,
+        rotationDegrees: Int,
+        cropRect: NormalizedCropRect
+    ) {
+        viewModelScope.launch {
+            val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+            _activePhotoSession.value = PhotoScanSession(target, uri, normalizedRot, cropRect)
+            when (target) {
+                PhotoScanTarget.BELL_NOTICE -> _isScanningBellImage.value = true
+                PhotoScanTarget.TIMETABLE -> _isScanningTimetableImage.value = true
+                PhotoScanTarget.LAB_TEACHER -> _isScanningLabTeacherImage.value = true
+            }
+            val ctx = getApplication<Application>().applicationContext
+            try {
+                when (target) {
+                    PhotoScanTarget.BELL_NOTICE -> {
+                        val includeSnack = appData.value.snackBreakEnabled
+                        val result = withContext(Dispatchers.IO) {
+                            BellNoticeOcrScanner.scanImageUri(
+                                context = ctx,
+                                uri = uri,
+                                includeSnackBreak = includeSnack,
+                                rotationDegrees = normalizedRot,
+                                cropRect = cropRect
+                            )
+                        }
+                        if (result.success) {
+                            _pendingPhotoCrop.value = null
+                            _pendingBellParse.value = result
+                            showMessage("Re-scanned bell timings (${result.slots.size} slots).")
+                        } else {
+                            val hint = result.errorMessage
+                                ?: "Offline OCR couldn't read this crop. Try rotating 90°, cropping tighter, or using AI Vision."
+                            _pendingPhotoCrop.value = PhotoCropRequest(
+                                target = target,
+                                uri = uri,
+                                initialRotationDegrees = normalizedRot,
+                                initialCropRect = cropRect,
+                                hintMessage = hint
+                            )
+                            showMessage(hint)
+                        }
+                    }
+
+                    PhotoScanTarget.TIMETABLE, PhotoScanTarget.LAB_TEACHER -> {
+                        val result = withContext(Dispatchers.IO) {
+                            TimetableGridOcrScanner.scanImageUri(
+                                context = ctx,
+                                uri = uri,
+                                rotationDegrees = normalizedRot,
+                                cropRect = cropRect
+                            )
+                        }
+                        if (result.success) {
+                            _pendingPhotoCrop.value = null
+                            if (target == PhotoScanTarget.TIMETABLE) {
+                                _pendingTimetableParse.value = result
+                            } else {
+                                _pendingLabTeacherParse.value = result
+                            }
+                            showMessage("Re-scanned timetable (${result.detectedClassCount} classes).")
+                        } else {
+                            val hint = result.errorMessage
+                                ?: "Offline OCR couldn't read this crop. Try rotating 90°, cropping tighter, or using AI Vision."
+                            _pendingPhotoCrop.value = PhotoCropRequest(
+                                target = target,
+                                uri = uri,
+                                initialRotationDegrees = normalizedRot,
+                                initialCropRect = cropRect,
+                                hintMessage = hint
+                            )
+                            showMessage(hint)
+                        }
+                    }
+                }
+            } finally {
+                when (target) {
+                    PhotoScanTarget.BELL_NOTICE -> _isScanningBellImage.value = false
+                    PhotoScanTarget.TIMETABLE -> _isScanningTimetableImage.value = false
+                    PhotoScanTarget.LAB_TEACHER -> _isScanningLabTeacherImage.value = false
+                }
+            }
+        }
+    }
+
+    fun rescanActivePhotoWithAiVision(target: PhotoScanTarget) {
+        val session = _activePhotoSession.value?.takeIf { it.target == target } ?: return
+        scanPhotoWithAiVision(
+            target = target,
+            uri = session.uri,
+            rotationDegrees = session.rotationDegrees,
+            cropRect = session.cropRect
+        )
+    }
+
+    fun scanPhotoWithAiVision(
+        target: PhotoScanTarget,
+        uri: Uri,
+        rotationDegrees: Int = 0,
+        cropRect: NormalizedCropRect = NormalizedCropRect()
+    ) {
+        if (_isAiVisionScanning.value) return
+        viewModelScope.launch {
+            val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+            _activePhotoSession.value = PhotoScanSession(target, uri, normalizedRot, cropRect)
+            _isAiVisionScanning.value = true
+            val ctx = getApplication<Application>().applicationContext
+            try {
+                when (target) {
+                    PhotoScanTarget.BELL_NOTICE -> {
+                        val includeSnack = appData.value.snackBreakEnabled
+                        val result = withContext(Dispatchers.IO) {
+                            GeminiVisionScanner.scanBellNoticeImage(
+                                context = ctx,
+                                uri = uri,
+                                includeSnackBreak = includeSnack,
+                                rotationDegrees = normalizedRot,
+                                cropRect = cropRect
+                            )
+                        }
+                        if (result.success) {
+                            _pendingPhotoCrop.value = null
+                            _pendingBellParse.value = result
+                            showMessage("AI Vision detected ${result.slots.size} bell slots.")
+                        } else {
+                            val err = result.errorMessage ?: "AI Vision could not read the bell notice."
+                            _pendingPhotoCrop.value = _pendingPhotoCrop.value?.copy(hintMessage = err)
+                            showMessage(err)
+                        }
+                    }
+
+                    PhotoScanTarget.TIMETABLE, PhotoScanTarget.LAB_TEACHER -> {
+                        val result = withContext(Dispatchers.IO) {
+                            GeminiVisionScanner.scanTimetableImage(
+                                context = ctx,
+                                uri = uri,
+                                rotationDegrees = normalizedRot,
+                                cropRect = cropRect
+                            )
+                        }
+                        if (result.success) {
+                            _pendingPhotoCrop.value = null
+                            if (target == PhotoScanTarget.TIMETABLE) {
+                                _pendingTimetableParse.value = result
+                            } else {
+                                _pendingLabTeacherParse.value = result
+                            }
+                            showMessage("AI Vision detected ${result.detectedClassCount} classes.")
+                        } else {
+                            val err = result.errorMessage ?: "AI Vision could not read the timetable."
+                            _pendingPhotoCrop.value = _pendingPhotoCrop.value?.copy(hintMessage = err)
+                            showMessage(err)
+                        }
+                    }
+                }
+            } finally {
+                _isAiVisionScanning.value = false
+            }
+        }
     }
 
     fun applyLabTeacherComparison(

@@ -145,6 +145,12 @@ fun SettingsScreen(
     onParseBellNoticeText: (String) -> Unit,
     onApplyParsedBellSchedule: (String?, List<BellSlot>, Boolean) -> Unit,
     onDismissPendingBellParse: () -> Unit,
+    onToggleSnackBreak: ((Boolean) -> Unit)? = null,
+    hasActiveBellPhoto: Boolean = false,
+    isRescanningBellPhoto: Boolean = false,
+    onRotateAndRescanBellPhoto: (() -> Unit)? = null,
+    onOpenCropRotateBellPhoto: (() -> Unit)? = null,
+    onScanBellPhotoWithAiVision: (() -> Unit)? = null,
     onScanTimetablePhoto: () -> Unit,
     onParseTimetableText: (String) -> Unit,
     onAddHolidayRange: (String, LocalDate, LocalDate) -> Unit,
@@ -614,7 +620,8 @@ fun SettingsScreen(
                     onScanNoticePhoto = onScanBellNoticePhoto,
                     onPasteTimingText = onParseBellNoticeText,
                     onValidationError = onShowMessage,
-                    embedded = true
+                    embedded = true,
+                    onToggleSnackBreak = onToggleSnackBreak
                 )
             }
 
@@ -1043,7 +1050,13 @@ fun SettingsScreen(
             },
             onSavePresetOnly = { name, slots ->
                 onApplyParsedBellSchedule(name, slots, false)
-            }
+            },
+            hasActivePhoto = hasActiveBellPhoto,
+            isRescanning = isRescanningBellPhoto,
+            onRotateAndRescan = onRotateAndRescanBellPhoto,
+            onOpenCropRotate = onOpenCropRotateBellPhoto,
+            onScanWithAiVision = onScanBellPhotoWithAiVision,
+            onToggleSnackBreak = onToggleSnackBreak
         )
     }
 }

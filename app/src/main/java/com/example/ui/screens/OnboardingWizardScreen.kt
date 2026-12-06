@@ -104,6 +104,7 @@ fun OnboardingWizardScreen(
     onCreateBellScheduleCopy: (String, List<BellSlot>) -> Unit,
     onDeleteBellSchedule: (String) -> Unit,
     onSetActiveBellSchedule: (String?) -> Unit,
+    onToggleSnackBreak: ((Boolean) -> Unit)? = null,
     onToggleLabFreeEnabled: (Boolean) -> Unit,
     onUploadLabTeacherPhoto: () -> Unit,
     onParseLabTeacherText: (String) -> Unit,
@@ -240,6 +241,7 @@ fun OnboardingWizardScreen(
                             onDeleteBellSchedule = onDeleteBellSchedule,
                             onSetActiveBellSchedule = onSetActiveBellSchedule,
                             onParseBellNoticeText = onParseBellNoticeText,
+                            onToggleSnackBreak = onToggleSnackBreak,
                             onShowMessage = onShowMessage
                         )
 
