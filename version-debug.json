@@ -1,11 +1,11 @@
 {
   "channel": "debug",
-  "versionCode": 2,
-  "versionName": "1.0.2",
-  "tagName": "v1.0.2",
-  "apkFileName": "PeriodTimer-Debug-v1.0.2.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.2/PeriodTimer-Debug-v1.0.2.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.2",
-  "releaseNotes": "feat: integrate Firebase App Check",
+  "versionCode": 3,
+  "versionName": "1.0.3",
+  "tagName": "v1.0.3",
+  "apkFileName": "PeriodTimer-Debug-v1.0.3.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.3/PeriodTimer-Debug-v1.0.3.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.3",
+  "releaseNotes": "refactor: implement image caching and simplify onboarding",
   "publishedAt": "2026-12-06"
 }
