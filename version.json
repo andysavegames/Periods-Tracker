@@ -1,10 +1,10 @@
 {
-  "versionCode": 16,
-  "versionName": "2.0.16",
-  "tagName": "v2.0.16",
-  "apkFileName": "PeriodTimer-v2.0.16.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.16/PeriodTimer-v2.0.16.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.16",
-  "releaseNotes": "feat: implement v2 onboarding wizard",
+  "versionCode": 17,
+  "versionName": "2.0.17",
+  "tagName": "v2.0.17",
+  "apkFileName": "PeriodTimer-v2.0.17.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.17/PeriodTimer-v2.0.17.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.17",
+  "releaseNotes": "build: enable R8 minification and optimize CI pipeline",
   "publishedAt": "2026-12-06"
 }
