@@ -2065,6 +2065,163 @@ class PeriodTimerAcceptanceTest {
         assertNull(snackSlot.k)
     }
 
+    @Test
+    fun check48_timetableOcr_evenOnlyHeadersAndSerifRomansDoNotSkipOddColumns() {
+        // Reproduces the exact user report on an 1800px wide photo where only even headers
+        // (II, IV, VI, VIII) are clean while odd headers (I, III, V, VII) are missing or serif-corrupted.
+        val colCentersX = listOf(280, 460, 640, 820, 1110, 1290, 1470, 1650) // 180px stride + LUNCH at 965
+        val lunchX = 965
+        val dayYs = listOf(260, 380, 500, 620, 740, 860)
+        val dayNames = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY")
+
+        fun box(text: String, cx: Int, cy: Int, w: Int = 110, h: Int = 26) =
+            OcrBoxPiece(text, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+        // Case A: Odd headers I, III, V, VII completely missing from OCR (ONLY II, IV, VI, VIII exist!)
+        val piecesEvenOnly = mutableListOf(
+            box("COMPUTER INSTRUCTOR", 260, 45, 280, 28),
+            box("DAY", 105, 145, 80, 26),
+            box("II", colCentersX[1], 145, 36, 26),
+            box("IV", colCentersX[3], 145, 40, 26),
+            box("VI", colCentersX[5], 145, 40, 26),
+            box("VIII", colCentersX[7], 145, 58, 26),
+            // Vertical LUNCH letters
+            box("L", lunchX, 340, 22, 24),
+            box("U", lunchX, 440, 22, 24),
+            box("N", lunchX, 540, 22, 24),
+            box("C", lunchX, 640, 22, 24),
+            box("H", lunchX, 740, 22, 24)
+        )
+        dayNames.forEachIndexed { idx, name ->
+            piecesEvenOnly.add(box(name, 105, dayYs[idx], 130, 26))
+        }
+        // Populate ALL 8 columns across the user's real weekly timetable layout
+        val expected = mapOf(
+            0 to listOf("", "COMPUTER 5A", "ART 2B", "COMPUTER 3A", "", "COMPUTER 4A", "ART 1B", "LIBRARY 5A"),
+            1 to listOf("COMPUTER 3B", "COMPUTER 4B", "LIBRARY 5B", "COMPUTER 5B", "", "ART 2B", "", "VE 6A"),
+            2 to listOf("COMPUTER 3B", "COMPUTER 5A", "", "LIBRARY 3B", "ART 3A", "LIBRARY 5A", "ART 4B", ""),
+            3 to listOf("", "ART 1A", "COMPUTER 5B", "", "LIBRARY 1B", "COMPUTER 4B", "ART 2A", "VE 6B"),
+            4 to listOf("", "LIBRARY 3A", "ART 1A", "", "ART 1B", "COMPUTER 4A", "GAMES 3A", ""),
+            5 to listOf("CLA 3A", "", "LIBRARY 1B", "COMPUTER 3A", "ART 3A", "ART 4A", "", "LIBRARY 1A")
+        )
+        expected.forEach { (dIdx, row) ->
+            row.forEachIndexed { pIdx, cell ->
+                if (cell.isNotEmpty()) {
+                    val parts = cell.split(" ")
+                    piecesEvenOnly.add(box(parts[0], colCentersX[pIdx], dayYs[dIdx] - 14, 105, 22))
+                    piecesEvenOnly.add(box(parts[1], colCentersX[pIdx], dayYs[dIdx] + 16, 46, 22))
+                }
+            }
+        }
+
+        val expectedCount = expected.values.sumOf { row -> row.count { it.isNotEmpty() } }
+        assertEquals(35, expectedCount)
+
+        val parsedEvenOnly = TimetableGridParser.parseOcrPieces(piecesEvenOnly, detectedGrid = null)
+        assertTrue(parsedEvenOnly.success)
+        assertEquals(expectedCount, parsedEvenOnly.detectedClassCount)
+        for (dIdx in 0..5) {
+            assertEquals("Day ${dIdx + 1} mismatch", expected[dIdx], parsedEvenOnly.grid[(dIdx + 1).toString()])
+        }
+
+        // Case B: Serif OCR confusions for odd headers ("l", "IIl", "VIl", "VIIl") + vertical "L" for LUNCH
+        val piecesSerif = piecesEvenOnly.toMutableList().apply {
+            add(box("l", colCentersX[0], 145, 18, 26))
+            add(box("IIl", colCentersX[2], 145, 44, 26))
+            add(box("V", colCentersX[4], 145, 28, 26))
+            add(box("VIl", colCentersX[6], 145, 48, 26))
+        }
+        val parsedSerif = TimetableGridParser.parseOcrPieces(piecesSerif, detectedGrid = null)
+        assertTrue(parsedSerif.success)
+        assertEquals(expectedCount, parsedSerif.detectedClassCount)
+        assertTrue(parsedSerif.warnings.isEmpty())
+        for (dIdx in 0..5) {
+            assertEquals("Serif Day ${dIdx + 1} mismatch", expected[dIdx], parsedSerif.grid[(dIdx + 1).toString()])
+        }
+    }
+
+    @Test
+    fun check49_tableGridDetector_tiltedBordersAndDoubleColumnBisection() {
+        // 1. Gently tilted (~1.3°) synthetic table grid must still detect vertical & horizontal borders
+        val w = 440
+        val h = 240
+        val luma = IntArray(w * h) { 235 }
+        val trueSlope = 0.022f
+        val trueV = listOf(12, 74, 114, 154, 194, 234, 260, 300, 340, 380, 420)
+        val trueH = listOf(18, 50, 80, 110, 140, 170, 200, 230)
+
+        for (vx in trueV) {
+            for (y in 18..230) {
+                val x = (vx + (y - h / 2f) * trueSlope).toInt().coerceIn(0, w - 1)
+                luma[y * w + x] = 35
+            }
+        }
+        for (hy in trueH) {
+            for (x in 12..420) {
+                val y = (hy - (x - w / 2f) * trueSlope).toInt().coerceIn(0, h - 1)
+                luma[y * w + x] = 35
+            }
+        }
+
+        val detected = TableGridDetector.detectFromLuminance(w, h, luma)
+        assertTrue("Expected >= 9 tilted vertical borders, got ${detected.verticalLines.size}", detected.verticalLines.size >= 9)
+        assertTrue("Expected >= 7 tilted horizontal borders, got ${detected.horizontalLines.size}", detected.horizontalLines.size >= 7)
+
+        // 2. Border-locked parser must bisect a 2x-wide column caused by a single missed vertical line
+        // Full 11 vertical lines minus the border between Period II and Period III (x = 550)
+        val gridWithMissedLine = DetectedTableGrid(
+            width = 1800,
+            height = 960,
+            verticalLines = listOf(20, 190, 370, 730, 910, 1020, 1200, 1380, 1560, 1740), // 370..730 is 2x wide!
+            horizontalLines = listOf(100, 190, 310, 430, 550, 670, 790, 910),
+            columnInternalHorizontalCoverage = listOf(1f, 1f, 1f, 1f, 0f, 1f, 1f, 1f, 1f)
+        )
+        fun cellBox(text: String, cx: Int, cy: Int) = OcrBoxPiece(text, cx - 40, cy - 12, cx + 40, cy + 12)
+        val pieces = listOf(
+            cellBox("DAY", 105, 145),
+            cellBox("I", 280, 145),
+            cellBox("II", 460, 145),
+            cellBox("III", 640, 145),
+            cellBox("IV", 820, 145),
+            cellBox("V", 1110, 145),
+            cellBox("VI", 1290, 145),
+            cellBox("VII", 1470, 145),
+            cellBox("VIII", 1650, 145),
+            cellBox("MONDAY", 105, 250),
+            cellBox("COMPUTER 5A", 460, 250),
+            cellBox("ART 2B", 640, 250),
+            cellBox("COMPUTER 3A", 820, 250),
+            cellBox("LIBRARY 5A", 1650, 250),
+            cellBox("TUESDAY", 105, 370),
+            cellBox("COMPUTER 3B", 280, 370),
+            cellBox("COMPUTER 4B", 460, 370),
+            cellBox("LIBRARY 5B", 640, 370),
+            cellBox("VE 6A", 1650, 370),
+            cellBox("WEDNESDAY", 105, 490),
+            cellBox("ART 3A", 1110, 490),
+            cellBox("THURSDAY", 105, 610),
+            cellBox("ART 1A", 460, 610),
+            cellBox("COMPUTER 5B", 640, 610),
+            cellBox("FRIDAY", 105, 730),
+            cellBox("GAMES 3A", 1470, 730),
+            cellBox("SATURDAY", 105, 850),
+            cellBox("CLA 3A", 280, 850)
+        )
+
+        val bisectedResult = TimetableGridParser.parseOcrPieces(pieces, gridWithMissedLine)
+        assertTrue(bisectedResult.success)
+        assertEquals("COMPUTER 5A", bisectedResult.grid["1"]!![1])
+        assertEquals("ART 2B", bisectedResult.grid["1"]!![2])
+        assertEquals("COMPUTER 3A", bisectedResult.grid["1"]!![3])
+        assertEquals("LIBRARY 5A", bisectedResult.grid["1"]!![7])
+        assertEquals("COMPUTER 3B", bisectedResult.grid["2"]!![0])
+        assertEquals("COMPUTER 4B", bisectedResult.grid["2"]!![1])
+        assertEquals("LIBRARY 5B", bisectedResult.grid["2"]!![2])
+        assertEquals("ART 3A", bisectedResult.grid["3"]!![4])
+        assertEquals("GAMES 3A", bisectedResult.grid["5"]!![6])
+        assertEquals("CLA 3A", bisectedResult.grid["6"]!![0])
+    }
+
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")

@@ -98,7 +98,10 @@ object TimetableGridOcrScanner {
                         bestResult = res
                     }
                     // High-confidence early exit avoids unnecessary extra ML Kit passes
-                    if (res.success && res.detectedClassCount >= 14 && res.warnings.isEmpty()) {
+                    val populatedCols = (0 until 8).count { col ->
+                        res.grid.values.any { row -> row.getOrNull(col).orEmpty().isNotBlank() }
+                    }
+                    if (res.success && res.detectedClassCount >= 14 && populatedCols >= 6 && res.warnings.isEmpty()) {
                         break
                     }
                 }
@@ -152,11 +155,8 @@ object TimetableGridOcrScanner {
 
     private fun scoreCandidate(res: TimetableGridParseResult): Int {
         if (!res.success) return -1000 + res.rawOcrLines.size
-        var score = res.detectedClassCount * 12
-        val populatedDays = res.grid.values.count { row -> row.any { it.isNotBlank() } }
-        score += populatedDays * 25
+        var score = TimetableGridParser.scoreParseResult(res)
         if (res.detectedHeaderTitle != null) score += 10
-        score -= res.warnings.size * 18
         return score
     }
 
@@ -208,8 +208,10 @@ object TimetableGridOcrScanner {
                         (curBox.left - prevBox.right).toDouble()
                     }
 
+                    val midY = ((prevBox?.centerY() ?: curBox.centerY()) + curBox.centerY()) / 2.0
                     val crossesVerticalBorder = !isVerticalLine && prevBox != null && vLines.any { vx ->
-                        vx > prevBox.right - 2 && vx < curBox.left + 2
+                        val borderX = detectedGrid.verticalBorderXAt(vx, midY)
+                        borderX > prevBox.right - 2.0 && borderX < curBox.left + 2.0
                     }
 
                     // Tight threshold (0.72 * avgCharWidth) prevents adjacent cell words like

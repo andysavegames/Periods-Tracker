@@ -3,10 +3,12 @@ package com.example.domain
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.BuildConfig
 import com.example.model.BellSlot
 import com.example.model.DefaultSeedData
 import com.example.model.SlotType
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -158,12 +160,46 @@ object GeminiVisionScanner {
         createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, bellNoticeSchema)
     }
 
+    private fun ensureFirebaseReady(context: Context): String? {
+        return runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                "AI Vision is not configured in this GitHub APK build because Firebase google-services.json was missing during CI. Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets (or use Offline OCR)."
+            } else {
+                null
+            }
+        }.getOrElse { err ->
+            "Firebase initialization failed: ${err.localizedMessage ?: "missing configuration"}. Use Offline OCR instead."
+        }
+    }
+
+    private fun formatAiError(e: Exception): String {
+        val raw = e.localizedMessage ?: "Unknown error"
+        val lower = raw.lowercase(Locale.ROOT)
+        return when {
+            "default firebaseapp is not initialized" in lower ->
+                "AI Vision is not configured in this APK build (missing Firebase google-services.json during CI). Add GOOGLE_SERVICES_JSON_BASE64 to GitHub Secrets or use Offline OCR."
+            BuildConfig.DEBUG && ("app check" in lower || "403" in lower || "attestation" in lower) ->
+                "App Check blocked AI Vision on this Debug test APK. Add FIREBASE_APPCHECK_DEBUG_TOKEN to GitHub Secrets, test AI Vision in the normal v2 Release APK, or use Offline OCR."
+            else -> "AI Vision scan failed: $raw"
+        }
+    }
+
     suspend fun scanTimetableImage(
         context: Context,
         uri: Uri,
         rotationDegrees: Int = 0,
         cropRect: NormalizedCropRect? = null
     ): TimetableGridParseResult {
+        ensureFirebaseReady(context)?.let { configError ->
+            return TimetableGridParseResult(
+                success = false,
+                errorMessage = configError,
+                scanEngineLabel = "AI Vision"
+            )
+        }
         val baseBitmap = try {
             BitmapScanUtils.loadUprightBitmap(context, uri, maxEdgePx = 1400)
         } catch (e: Exception) {
@@ -235,7 +271,7 @@ object GeminiVisionScanner {
             Log.e(TAG, "Timetable AI Vision failed", e)
             TimetableGridParseResult(
                 success = false,
-                errorMessage = "AI Vision scan failed: ${e.localizedMessage ?: "Unknown error"}",
+                errorMessage = formatAiError(e),
                 scanEngineLabel = "AI Vision"
             )
         } finally {
@@ -250,6 +286,14 @@ object GeminiVisionScanner {
         rotationDegrees: Int = 0,
         cropRect: NormalizedCropRect? = null
     ): BellNoticeParseResult {
+        ensureFirebaseReady(context)?.let { configError ->
+            return BellNoticeParseResult(
+                success = false,
+                includeSnackBreak = includeSnackBreak,
+                errorMessage = configError,
+                scanEngineLabel = "AI Vision"
+            )
+        }
         val baseBitmap = try {
             BitmapScanUtils.loadUprightBitmap(context, uri, maxEdgePx = 1400)
         } catch (e: Exception) {
@@ -328,7 +372,7 @@ object GeminiVisionScanner {
             BellNoticeParseResult(
                 success = false,
                 includeSnackBreak = includeSnackBreak,
-                errorMessage = "AI Vision scan failed: ${e.localizedMessage ?: "Unknown error"}",
+                errorMessage = formatAiError(e),
                 scanEngineLabel = "AI Vision"
             )
         } finally {

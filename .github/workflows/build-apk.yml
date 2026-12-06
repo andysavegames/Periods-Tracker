@@ -176,21 +176,46 @@ jobs:
         with:
           gradle-version: 9.3.1
 
+      - name: Prepare Firebase configuration (google-services.json)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "Decoding GOOGLE_SERVICES_JSON_BASE64 from GitHub Secrets..."
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n' | base64 --decode > app/google-services.json
+          fi
+          if [ -f app/google-services.json ]; then
+            echo "Firebase app/google-services.json is present."
+          else
+            echo "::warning::app/google-services.json is missing in this repo. Offline OCR will work, but AI Vision requires committing app/google-services.json or setting the GOOGLE_SERVICES_JSON_BASE64 GitHub Secret."
+          fi
+
       - name: Build v1 Debug APK (side-by-side Period Timer Debug)
         if: steps.plan.outputs.build_debug == 'true'
+        env:
+          FIREBASE_APPCHECK_DEBUG_TOKEN: ${{ secrets.FIREBASE_APPCHECK_DEBUG_TOKEN }}
         run: |
           set -euo pipefail
           if [ -f app/google-services.json ]; then
             mkdir -p app/src/debug
             python3 - <<'PY'
-          import json
+          import copy, json
           with open("app/google-services.json", "r", encoding="utf-8") as f:
               cfg = json.load(f)
-          for client in cfg.get("client", []):
-              aci = client.get("client_info", {}).get("android_client_info", {})
-              pkg = aci.get("package_name", "")
-              if pkg and not pkg.endswith(".debug"):
-                  aci["package_name"] = pkg + ".debug"
+          clients = list(cfg.get("client", []))
+          extra = []
+          existing_pkgs = {
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+              for c in clients
+          }
+          for client in clients:
+              pkg = client.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+              if pkg and not pkg.endswith(".debug") and (pkg + ".debug") not in existing_pkgs:
+                  cloned = copy.deepcopy(client)
+                  cloned["client_info"]["android_client_info"]["package_name"] = pkg + ".debug"
+                  extra.append(cloned)
+          cfg["client"] = clients + extra
           with open("app/src/debug/google-services.json", "w", encoding="utf-8") as f:
               json.dump(cfg, f, indent=2)
           PY
@@ -201,7 +226,15 @@ jobs:
             -PappVersionName="${{ steps.plan.outputs.debug_version }}" \
             -PdebugAppIdSuffix=".debug" \
             -PupdateChannel="debug" \
+            -PappCheckDebugToken="${FIREBASE_APPCHECK_DEBUG_TOKEN:-}" \
             --no-daemon
+          if [ -f app/google-services.json ]; then
+            if grep -rq "google_app_id" app/build/generated/res/processDebugGoogleServices 2>/dev/null; then
+              echo "Verified Firebase resources generated for v1 Debug APK."
+            else
+              echo "::warning::processDebugGoogleServices did not generate google_app_id for .debug build."
+            fi
+          fi
           rm -f app/src/debug/google-services.json
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/${{ steps.plan.outputs.debug_apk }}"
@@ -250,6 +283,13 @@ jobs:
             -PappVersionName="${{ steps.plan.outputs.stable_version }}" \
             -PupdateChannel="stable" \
             --no-daemon
+          if [ -f app/google-services.json ]; then
+            if grep -rq "google_app_id" app/build/generated/res/processReleaseGoogleServices 2>/dev/null; then
+              echo "Verified Firebase resources generated for v2 Normal Release APK."
+            else
+              echo "::warning::processReleaseGoogleServices did not generate google_app_id for Release build."
+            fi
+          fi
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/${{ steps.plan.outputs.stable_apk }}"
 

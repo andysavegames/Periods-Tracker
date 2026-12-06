@@ -54,6 +54,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      buildConfigField("String", "CI_APPCHECK_DEBUG_TOKEN", "\"\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
@@ -64,6 +65,11 @@ android {
         applicationIdSuffix = debugIdSuffix
         manifestPlaceholders["appLabel"] = "Period Timer Debug"
       }
+      val ciDebugToken = (project.findProperty("appCheckDebugToken") as? String)
+        ?.trim()
+        ?.replace("\"", "")
+        .orEmpty()
+      buildConfigField("String", "CI_APPCHECK_DEBUG_TOKEN", "\"$ciDebugToken\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

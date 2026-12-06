@@ -115,14 +115,49 @@ object TimetableGridParser {
             )
         }
 
-        // 0. If pixel-detected table borders are available and pieces are already upright, use exact cell lock first
-        if (detectedGrid != null && detectedGrid.hasUsableTimetableColumns && detectedGrid.hasUsableTimetableRows) {
-            val gridResult = parseWithDetectedGrid(cleaned, detectedGrid)
-            if (gridResult != null && gridResult.success && gridResult.detectedClassCount >= 4) {
-                return gridResult
-            }
+        // Run both border-locked reconstruction (when straight/tilted borders exist) and the
+        // upgraded header + interior cell-X-cluster solver, then choose the higher-scoring grid.
+        val borderCandidate = if (detectedGrid != null &&
+            detectedGrid.hasUsableTimetableColumns &&
+            detectedGrid.hasUsableTimetableRows
+        ) {
+            parseWithDetectedGrid(cleaned, detectedGrid)
+        } else {
+            null
         }
 
+        val anchorCandidate = parseWithAnchorsAndCellClusters(cleaned)
+
+        return when {
+            borderCandidate != null && borderCandidate.success && anchorCandidate.success -> {
+                val borderScore = scoreParseResult(borderCandidate) + 8
+                val anchorScore = scoreParseResult(anchorCandidate)
+                if (borderScore >= anchorScore) borderCandidate else anchorCandidate
+            }
+            borderCandidate != null && borderCandidate.success -> borderCandidate
+            else -> anchorCandidate
+        }
+    }
+
+    internal fun scoreParseResult(res: TimetableGridParseResult): Int {
+        if (!res.success) return -1000
+        val populatedDays = res.grid.values.count { row -> row.any { it.isNotBlank() } }
+        val populatedCols = (0 until 8).count { col ->
+            res.grid.values.any { row -> row.getOrNull(col).orEmpty().isNotBlank() }
+        }
+        val evenOnlyAnomaly = populatedCols in 1..4 &&
+            res.detectedClassCount >= 6 &&
+            (0 until 8 step 2).all { oddPeriodIdx ->
+                res.grid.values.all { row -> row.getOrNull(oddPeriodIdx).orEmpty().isBlank() }
+            }
+        var score = res.detectedClassCount * 14 + populatedDays * 28 + populatedCols * 36 - res.warnings.size * 12
+        if (evenOnlyAnomaly) {
+            score -= 220
+        }
+        return score
+    }
+
+    private fun parseWithAnchorsAndCellClusters(cleaned: List<OcrBoxPiece>): TimetableGridParseResult {
         // Choose the best canonical upright orientation (0°, 90° CW, 180°, 270° CW)
         val upright = selectCanonicalOrientation(cleaned)
         val rawOcrLines = reconstructHorizontalLines(upright)
@@ -188,42 +223,58 @@ object TimetableGridParser {
             lastDayBottomY = lastDayBottomY
         )
 
-        val colCenters = interpolateColumnCenters(
+        val initialColCenters = interpolateColumnCenters(
             anchors = rawColAnchors,
             dayColRightX = dayColRightX,
             breakZoneCenters = breakZoneCenters,
             tableRightX = tableRightX
         )
-        val colStep = estimatePeriodColumnStep(colCenters, breakZoneCenters)
+        val colStep = estimatePeriodColumnStep(
+            anchors = rawColAnchors,
+            breakZoneCenters = breakZoneCenters,
+            dayColRightX = dayColRightX,
+            tableRightX = tableRightX
+        )
+
+        val usedAnchorBoxes = rawDayAnchors.values.toSet()
+        val interiorCandidates = upright.filter { p ->
+            p !in usedAnchorBoxes &&
+                p.centerY in firstDayTopY..lastDayBottomY &&
+                p.centerX > dayColRightX &&
+                !FOOTER_NOISE_REGEX.containsMatchIn(p.text) &&
+                !isBreakWord(p.text.uppercase(Locale.ROOT))
+        }
+
+        // Refine interpolated column centers against actual vertical stacks of class entries
+        val colCenters = refineColumnCentersFromCellClusters(
+            initialCenters = initialColCenters,
+            anchoredIndices = rawColAnchors.keys,
+            interiorPieces = interiorCandidates,
+            breakZoneCenters = breakZoneCenters,
+            colStep = colStep
+        )
 
         // 4. Detect optional header title above the period header row (e.g. "COMPUTER INSTRUCTOR")
         val headerRowTopY = matchedHeaderBoxes.minOfOrNull { it.top.toDouble() } ?: firstDayTopY
         val detectedTitle = extractHeaderTitle(upright, headerRowTopY)
 
         // 5. Assign all interior content pieces to their (day, period) cell
-        val usedAnchorBoxes = rawDayAnchors.values.toSet()
         val cellBuckets = Array(6) { Array(8) { mutableListOf<OcrBoxPiece>() } }
 
-        for (p in upright) {
-            if (p in usedAnchorBoxes) continue
-            if (p.centerY < firstDayTopY || p.centerY > lastDayBottomY) continue
-            if (p.centerX <= dayColRightX) continue
-            if (FOOTER_NOISE_REGEX.containsMatchIn(p.text)) continue
-            if (isBreakWord(p.text.uppercase(Locale.ROOT))) continue
-
+        for (p in interiorCandidates) {
             if (breakZoneCenters.isNotEmpty()) {
                 val nearestBreakDist = breakZoneCenters.minOf { abs(p.centerX - it) }
                 val nearestColDist = colCenters.values.minOf { abs(p.centerX - it) }
-                if (nearestBreakDist < nearestColDist && nearestBreakDist < colStep * 0.54) {
+                if (nearestBreakDist < nearestColDist && nearestBreakDist < colStep * 0.50) {
                     continue
                 }
             }
 
             val bestDay = rowCenters.entries.minByOrNull { abs(p.centerY - it.value) } ?: continue
-            if (abs(p.centerY - bestDay.value) > rowStep * 0.62) continue
+            if (abs(p.centerY - bestDay.value) > rowStep * 0.65) continue
 
             val bestCol = colCenters.entries.minByOrNull { abs(p.centerX - it.value) } ?: continue
-            if (abs(p.centerX - bestCol.value) > colStep * 0.66) continue
+            if (abs(p.centerX - bestCol.value) > colStep * 0.80) continue
 
             cellBuckets[bestDay.key - 1][bestCol.key].add(p)
         }
@@ -232,7 +283,7 @@ object TimetableGridParser {
         if (rawDayAnchors.size < 6) {
             warnings.add("Only ${rawDayAnchors.size}/6 weekday labels were clearly read; missing rows were estimated.")
         }
-        if (rawColAnchors.size < 6) {
+        if (rawColAnchors.size < 5) {
             warnings.add("Some period column headers (I–VIII) were estimated — check column alignment or use Shift ←/→ below.")
         }
         if (breakZoneCenters.size >= 2) {
@@ -274,6 +325,53 @@ object TimetableGridParser {
     }
 
     /**
+     * Nudges unanchored period column centers toward dense vertical stacks of actual detected
+     * class entries while strictly preserving monotonic left-to-right column order.
+     */
+    private fun refineColumnCentersFromCellClusters(
+        initialCenters: Map<Int, Double>,
+        anchoredIndices: Set<Int>,
+        interiorPieces: List<OcrBoxPiece>,
+        breakZoneCenters: List<Double>,
+        colStep: Double
+    ): Map<Int, Double> {
+        if (interiorPieces.size < 6 || colStep < 20.0) return initialCenters
+
+        val nonBreakPieces = interiorPieces.filter { p ->
+            breakZoneCenters.none { bx -> abs(p.centerX - bx) < colStep * 0.40 }
+        }
+        if (nonBreakPieces.size < 6) return initialCenters
+
+        // Cluster interior piece X centers into vertical column stacks
+        val clusterTol = colStep * 0.34
+        val clusters = mutableListOf<MutableList<Double>>()
+        for (x in nonBreakPieces.map { it.centerX }.sorted()) {
+            val existing = clusters.firstOrNull { c -> abs(x - c.average()) <= clusterTol }
+            if (existing != null) existing.add(x) else clusters.add(mutableListOf(x))
+        }
+        val strongClusterXs = clusters.filter { it.size >= 2 }.map { it.average() }
+        if (strongClusterXs.isEmpty()) return initialCenters
+
+        val refined = initialCenters.toMutableMap()
+        val maxPull = colStep * 0.34
+        val minSpacing = colStep * 0.62
+
+        for (colIdx in 0..7) {
+            if (colIdx in anchoredIndices) continue
+            val currentX = refined[colIdx] ?: continue
+            val nearestCluster = strongClusterXs.minByOrNull { abs(it - currentX) } ?: continue
+            if (abs(nearestCluster - currentX) > maxPull) continue
+
+            val leftBound = refined[colIdx - 1]?.let { it + minSpacing } ?: Double.NEGATIVE_INFINITY
+            val rightBound = refined[colIdx + 1]?.let { it - minSpacing } ?: Double.POSITIVE_INFINITY
+            if (nearestCluster in leftBound..rightBound) {
+                refined[colIdx] = nearestCluster
+            }
+        }
+        return refined
+    }
+
+    /**
      * Exact grid-locked timetable reconstruction using pixel-detected vertical and horizontal
      * table borders. Prevents cross-column drift and cleanly isolates narrow or vertically merged
      * LUNCH / FOOD / SNACK / BREAKFAST break columns.
@@ -282,25 +380,59 @@ object TimetableGridParser {
         pieces: List<OcrBoxPiece>,
         detectedGrid: DetectedTableGrid
     ): TimetableGridParseResult? {
-        val vLines = detectedGrid.verticalLines.sorted()
+        val rawVLines = detectedGrid.verticalLines.sorted()
         val hLines = detectedGrid.horizontalLines.sorted()
-        if (vLines.size < 8 || hLines.size < 6) return null
+        if (rawVLines.size < 7 || hLines.size < 6) return null
 
-        val colIntervals = (0 until vLines.lastIndex).map { i -> vLines[i] to vLines[i + 1] }
+        // Bisect any suspiciously wide (~2x or ~3x) column interval caused by a missed faint vertical line
+        val rawColSpans = (0 until rawVLines.lastIndex).map { i -> rawVLines[i + 1] - rawVLines[i] }
+        val sortedSpans = rawColSpans.sorted()
+        val medianSpan = sortedSpans[sortedSpans.size / 2].toDouble().coerceAtLeast(24.0)
+
+        val expandedCols = mutableListOf<Triple<Int, Int, Float>>() // (left, right, internalCoverage)
+        for (i in 0 until rawVLines.lastIndex) {
+            val l = rawVLines[i]
+            val r = rawVLines[i + 1]
+            val cov = detectedGrid.columnInternalHorizontalCoverage.getOrNull(i) ?: 1f
+            val ratio = (r - l).toDouble() / medianSpan
+            when {
+                // Skip bisecting the leftmost DAY column (i == 0) unless it's absurdly wide
+                i > 0 && ratio in 1.68..2.48 -> {
+                    val mid = (l + r) / 2
+                    expandedCols.add(Triple(l, mid, cov))
+                    expandedCols.add(Triple(mid, r, cov))
+                }
+                i > 0 && ratio in 2.49..3.45 -> {
+                    val t1 = l + (r - l) / 3
+                    val t2 = l + (2 * (r - l)) / 3
+                    expandedCols.add(Triple(l, t1, cov))
+                    expandedCols.add(Triple(t1, t2, cov))
+                    expandedCols.add(Triple(t2, r, cov))
+                }
+                else -> expandedCols.add(Triple(l, r, cov))
+            }
+        }
+
+        val colIntervals = expandedCols.map { it.first to it.second }
+        val colCoverages = expandedCols.map { it.third }
         val rowIntervals = (0 until hLines.lastIndex).map { i -> hLines[i] to hLines[i + 1] }
 
-        fun findColIdx(cx: Double): Int =
-            colIntervals.indexOfFirst { (l, r) -> cx >= l && cx <= r }
+        fun findColIdx(cx: Double, cy: Double): Int =
+            colIntervals.indexOfFirst { (l, r) ->
+                cx >= detectedGrid.verticalBorderXAt(l, cy) && cx <= detectedGrid.verticalBorderXAt(r, cy)
+            }
 
-        fun findRowIdx(cy: Double): Int =
-            rowIntervals.indexOfFirst { (t, b) -> cy >= t && cy <= b }
+        fun findRowIdx(cx: Double, cy: Double): Int =
+            rowIntervals.indexOfFirst { (t, b) ->
+                cy >= detectedGrid.horizontalBorderYAt(t, cx) && cy <= detectedGrid.horizontalBorderYAt(b, cx)
+            }
 
         // 1. Identify DAY column & weekday row intervals
         val dayHitsByCol = mutableMapOf<Int, MutableList<Pair<Int, Int>>>() // colIdx -> list of (dayNum, rowIdx)
         for (p in pieces) {
             val dayNum = matchWeekdayToken(p.text) ?: continue
-            val cIdx = findColIdx(p.centerX)
-            val rIdx = findRowIdx(p.centerY)
+            val cIdx = findColIdx(p.centerX, p.centerY)
+            val rIdx = findRowIdx(p.centerX, p.centerY)
             if (cIdx >= 0 && rIdx >= 0) {
                 dayHitsByCol.getOrPut(cIdx) { mutableListOf() }.add(dayNum to rIdx)
             }
@@ -340,10 +472,9 @@ object TimetableGridParser {
 
         // 2. Locate period header row above Monday
         val headerRowIdx = (0 until minDayRowIdx).maxByOrNull { rIdx ->
-            val (top, bottom) = rowIntervals[rIdx]
             pieces.count { p ->
-                p.centerY in top.toDouble()..bottom.toDouble() &&
-                    findColIdx(p.centerX) > dayColIdx &&
+                findRowIdx(p.centerX, p.centerY) == rIdx &&
+                    findColIdx(p.centerX, p.centerY) > dayColIdx &&
                     matchPeriodHeaderToken(p.text) != null
             }
         } ?: (minDayRowIdx - 1).coerceAtLeast(0)
@@ -362,31 +493,48 @@ object TimetableGridParser {
             val (colL, colR) = colIntervals[cIdx]
             val colW = (colR - colL).toDouble()
             val headerPieces = pieces.filter { p ->
-                p.centerX in colL.toDouble()..colR.toDouble() &&
-                    p.centerY in rowIntervals[headerRowIdx].first.toDouble()..rowIntervals[headerRowIdx].second.toDouble()
+                findColIdx(p.centerX, p.centerY) == cIdx &&
+                    findRowIdx(p.centerX, p.centerY) == headerRowIdx
             }
             val headerCombined = headerPieces.sortedBy { it.centerX }.joinToString(" ") { it.text }.trim()
             val headerPeriod = matchPeriodHeaderToken(headerCombined)
                 ?: headerPieces.firstNotNullOfOrNull { matchPeriodHeaderToken(it.text) }
 
             val interiorPieces = pieces.filter { p ->
-                p.centerX in colL.toDouble()..colR.toDouble() &&
-                    p.centerY >= rowIntervals[minDayRowIdx].first &&
-                    p.centerY <= rowIntervals[maxDayRowIdx].second
+                val r = findRowIdx(p.centerX, p.centerY)
+                findColIdx(p.centerX, p.centerY) == cIdx && r in minDayRowIdx..maxDayRowIdx
             }
 
             val hasBreakHeader = headerCombined.isNotEmpty() && isBreakWord(headerCombined.uppercase(Locale.ROOT))
             val hasBreakWordInside = interiorPieces.any { isBreakWord(it.text.uppercase(Locale.ROOT)) }
-            val verticalBreakLetters = interiorPieces.count { p ->
-                val alpha = p.text.uppercase(Locale.ROOT).replace(Regex("[^A-Z]"), "")
-                alpha.length in 1..2 && alpha.all { ch -> ch.toString() in VERTICAL_BREAK_LETTERS }
-            }
-            val looksVerticalBreak = verticalBreakLetters >= 3 && interiorPieces.none { p ->
+            val hasClassCode = interiorPieces.any { p ->
                 Regex("""\b\d{1,2}\s*[A-F]\b""", RegexOption.IGNORE_CASE).containsMatchIn(p.text)
             }
-            val internalCov = detectedGrid.columnInternalHorizontalCoverage.getOrNull(cIdx) ?: 1f
-            val isVerticallyMergedBreak = internalCov < 0.35f && headerPeriod == null
-            val isVeryNarrowUnlabeled = colW < medianColWidth * 0.68 && headerPeriod == null
+            val hasNormalSubjectWords = interiorPieces.any { p ->
+                val up = p.text.uppercase(Locale.ROOT)
+                val alpha = up.replace(Regex("[^A-Z]"), "")
+                alpha.length >= 3 && !isBreakWord(up) && matchPeriodHeaderToken(p.text) == null
+            }
+            val pureVerticalBreakTokens = interiorPieces.mapNotNull { p ->
+                val trimmed = p.text.trim()
+                if (trimmed.any { it.isDigit() }) return@mapNotNull null
+                val alpha = trimmed.uppercase(Locale.ROOT).replace(Regex("[^A-Z]"), "")
+                if (alpha.length in 1..2 && alpha.all { ch -> ch.toString() in VERTICAL_BREAK_LETTERS }) alpha else null
+            }
+            val distinctVerticalChars = pureVerticalBreakTokens.joinToString("").toSet().size
+            val looksVerticalBreak = pureVerticalBreakTokens.size >= 3 &&
+                distinctVerticalChars >= 2 &&
+                !hasClassCode &&
+                !hasNormalSubjectWords
+            val internalCov = colCoverages.getOrNull(cIdx) ?: 1f
+            val isVerticallyMergedBreak = internalCov < 0.35f &&
+                headerPeriod == null &&
+                !hasClassCode &&
+                !hasNormalSubjectWords
+            val isVeryNarrowUnlabeled = colW < medianColWidth * 0.65 &&
+                headerPeriod == null &&
+                !hasClassCode &&
+                !hasNormalSubjectWords
 
             if (hasBreakHeader || hasBreakWordInside || looksVerticalBreak || isVerticallyMergedBreak || isVeryNarrowUnlabeled) {
                 breakCols.add(cIdx)
@@ -396,7 +544,7 @@ object TimetableGridParser {
         }
 
         val periodColCandidates = rightCols.filter { it !in breakCols }
-        if (periodColCandidates.size < 4) return null
+        if (periodColCandidates.size < 6) return null
 
         // 4. Map periodColCandidates -> period index (0..7)
         val colToPeriod = linkedMapOf<Int, Int>()
@@ -441,7 +589,7 @@ object TimetableGridParser {
             }
         }
 
-        if (colToPeriod.size < 4) return null
+        if (colToPeriod.size < 6) return null
 
         // 5. Assign interior pieces directly by physical cell boundaries
         val rowToDay = dayRowMap.entries.associate { (day, rIdx) -> rIdx to day }
@@ -450,8 +598,8 @@ object TimetableGridParser {
         for (p in pieces) {
             if (FOOTER_NOISE_REGEX.containsMatchIn(p.text)) continue
             if (isBreakWord(p.text.uppercase(Locale.ROOT))) continue
-            val rIdx = findRowIdx(p.centerY)
-            val cIdx = findColIdx(p.centerX)
+            val rIdx = findRowIdx(p.centerX, p.centerY)
+            val cIdx = findColIdx(p.centerX, p.centerY)
             val dayNum = rowToDay[rIdx] ?: continue
             val periodIdx = colToPeriod[cIdx] ?: continue
             if (matchWeekdayToken(p.text) != null && cIdx == dayColIdx) continue
@@ -692,8 +840,12 @@ object TimetableGridParser {
             }
         }
 
+        // Vertical break-column letters (e.g. L / U / N / C / H): MUST contain zero digits
+        // so class sections like "5A", "3B", "1B" are NEVER mistaken for vertical break letters!
         val singleLetterCandidates = inTable.filter { p ->
-            val up = p.text.uppercase(Locale.ROOT).replace(Regex("[^A-Z]"), "")
+            val trimmed = p.text.trim()
+            if (trimmed.any { it.isDigit() }) return@filter false
+            val up = trimmed.uppercase(Locale.ROOT).replace(Regex("[^A-Z]"), "")
             up.length in 1..2 && up.all { ch -> ch.toString() in VERTICAL_BREAK_LETTERS }
         }
         val letterXClusters = mutableListOf<MutableList<OcrBoxPiece>>()
@@ -705,10 +857,22 @@ object TimetableGridParser {
         }
         for (cluster in letterXClusters) {
             val distinctRows = cluster.map { (it.centerY / 20.0).toInt() }.distinct().size
-            if (distinctRows >= 3) {
+            val distinctLetters = cluster
+                .joinToString("") { it.text.uppercase(Locale.ROOT).replace(Regex("[^A-Z]"), "") }
+                .toSet()
+                .size
+            if (distinctRows >= 3 && distinctLetters >= 2) {
                 val avgX = cluster.map { it.centerX }.average()
                 val nearConfirmedAnchor = rawColAnchors.values.any { abs(it - avgX) < prelimStep * 0.35 }
-                if (!nearConfirmedAnchor) {
+                // Reject any vertical strip that also contains normal subject words or class codes
+                val stripPieces = inTable.filter { abs(it.centerX - avgX) <= clusterTol * 0.85 }
+                val stripHasClassOrSubject = stripPieces.any { p ->
+                    val up = p.text.uppercase(Locale.ROOT)
+                    val alpha = up.replace(Regex("[^A-Z]"), "")
+                    Regex("""\b\d{1,2}\s*[A-F]\b""").containsMatchIn(up) ||
+                        (alpha.length >= 3 && !isBreakWord(up) && matchPeriodHeaderToken(p.text) == null)
+                }
+                if (!nearConfirmedAnchor && !stripHasClassOrSubject) {
                     candidateXs.add(avgX)
                 }
             }
@@ -779,16 +943,26 @@ object TimetableGridParser {
         tableRightX: Double
     ): Map<Int, Double> {
         val result = anchors.toMutableMap()
-        val step = estimatePeriodColumnStep(anchors, breakZoneCenters).takeIf { it > 15.0 }
-            ?: ((tableRightX - dayColRightX) / (8.0 + breakZoneCenters.size * 0.62)).coerceAtLeast(30.0)
+        val step = estimatePeriodColumnStep(
+            anchors = anchors,
+            breakZoneCenters = breakZoneCenters,
+            dayColRightX = dayColRightX,
+            tableRightX = tableRightX
+        )
 
         val measuredBreakExtras = mutableListOf<Double>()
-        for (c in 0..6) {
-            val xa = anchors[c]
-            val xb = anchors[c + 1]
-            if (xa != null && xb != null && breakZoneCenters.any { it in xa..xb }) {
-                val extra = (xb - xa) - step
-                if (extra > step * 0.25) measuredBreakExtras.add(extra)
+        val sortedKeys = anchors.keys.sorted()
+        for (i in 0 until sortedKeys.lastIndex) {
+            val a = sortedKeys[i]
+            val b = sortedKeys[i + 1]
+            val xa = anchors[a]!!
+            val xb = anchors[b]!!
+            val breaksBetween = breakZoneCenters.count { it > xa + step * 0.25 && it < xb - step * 0.25 }
+            if (breaksBetween > 0 && xb > xa) {
+                val extraPerBreak = ((xb - xa) - (b - a) * step) / breaksBetween.toDouble()
+                if (extraPerBreak > step * 0.25 && extraPerBreak < step * 1.45) {
+                    measuredBreakExtras.add(extraPerBreak)
+                }
             }
         }
         val breakExtra = if (measuredBreakExtras.isNotEmpty()) {
@@ -866,30 +1040,61 @@ object TimetableGridParser {
 
     private fun estimatePeriodColumnStep(
         anchors: Map<Int, Double>,
-        breakZoneCenters: List<Double>
+        breakZoneCenters: List<Double>,
+        dayColRightX: Double,
+        tableRightX: Double
     ): Double {
-        val cleanDiffs = mutableListOf<Double>()
+        val spanFallback = ((tableRightX - dayColRightX) / (8.0 + breakZoneCenters.size * 0.65))
+            .coerceAtLeast(36.0)
+
+        // 1. Highest priority: adjacent anchor pairs (c, c+1) that don't straddle a break column
+        val cleanAdjDiffs = mutableListOf<Double>()
         for (c in 0..6) {
             val xa = anchors[c]
             val xb = anchors[c + 1]
             if (xa != null && xb != null && xb > xa) {
                 val straddlesBreak = breakZoneCenters.any { bx -> bx > xa && bx < xb }
                 if (!straddlesBreak) {
-                    cleanDiffs.add(xb - xa)
+                    cleanAdjDiffs.add(xb - xa)
                 }
             }
         }
-        if (cleanDiffs.isNotEmpty()) {
-            cleanDiffs.sort()
-            return cleanDiffs[cleanDiffs.size / 2]
+        if (cleanAdjDiffs.isNotEmpty()) {
+            cleanAdjDiffs.sort()
+            return cleanAdjDiffs[cleanAdjDiffs.size / 2]
         }
-        val allAdj = (0..6).mapNotNull { c ->
-            val xa = anchors[c]
-            val xb = anchors[c + 1]
-            if (xa != null && xb != null && xb > xa) xb - xa else null
-        }.sorted()
-        if (allAdj.isNotEmpty()) return allAdj.first()
-        return 80.0
+
+        // 2. Non-adjacent anchor pairs (a, b) that don't straddle a break column (fixes II/IV/VI/VIII-only headers!)
+        val sortedKeys = anchors.keys.sorted()
+        val cleanPairSteps = mutableListOf<Double>()
+        val breakAdjustedSteps = mutableListOf<Double>()
+        for (i in 0 until sortedKeys.lastIndex) {
+            for (j in (i + 1) until sortedKeys.size) {
+                val a = sortedKeys[i]
+                val b = sortedKeys[j]
+                val xa = anchors[a]!!
+                val xb = anchors[b]!!
+                val dk = (b - a).toDouble()
+                if (dk <= 0.0 || xb <= xa) continue
+                val breaksBetween = breakZoneCenters.count { bx -> bx > xa && bx < xb }
+                if (breaksBetween == 0) {
+                    cleanPairSteps.add((xb - xa) / dk)
+                } else {
+                    val est = (xb - xa) / (dk + breaksBetween * 0.65)
+                    if (est > 20.0) breakAdjustedSteps.add(est)
+                }
+            }
+        }
+        if (cleanPairSteps.isNotEmpty()) {
+            cleanPairSteps.sort()
+            return cleanPairSteps[cleanPairSteps.size / 2]
+        }
+        if (breakAdjustedSteps.isNotEmpty()) {
+            breakAdjustedSteps.sort()
+            return breakAdjustedSteps[breakAdjustedSteps.size / 2]
+        }
+
+        return spanFallback
     }
 
     private fun selectCanonicalOrientation(pieces: List<OcrBoxPiece>): List<OcrBoxPiece> {
@@ -1082,10 +1287,12 @@ object TimetableGridParser {
 
     private fun matchPeriodHeaderToken(raw: String): Int? {
         val trimmedOrig = raw.trim()
+        if (trimmedOrig.isEmpty()) return null
         // Lowercase "l" alone is a classic serif-"I" OCR misread, whereas uppercase "L" is part of "L U N C H".
         if (trimmedOrig == "l") return 0
+        if (trimmedOrig == "L") return null
 
-        var stripped = trimmedOrig.uppercase(Locale.ROOT)
+        var stripped = trimmedOrig
         val timeMatch = TIME_RANGE_REGEX.find(stripped)
         if (timeMatch != null) {
             stripped = stripped.substring(0, timeMatch.range.first).trim()
@@ -1094,10 +1301,32 @@ object TimetableGridParser {
         if (parenIdx > 0) {
             stripped = stripped.substring(0, parenIdx).trim()
         }
-        if (stripped.isEmpty()) return null
+        stripped = stripped
+            .replace(Regex("""\b(?:PERIOD|PER\.?|NO\.?)\b""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (stripped.isEmpty() || stripped == "L") return null
+
+        // Normalize mixed serif OCR confusions (e.g. "IIl", "Ill", "VIl", "VI1", "VIIl", "lV")
+        // into canonical Roman numerals BEFORE lookup, without ever matching standalone uppercase "L".
+        val romanCharsOnly = stripped.replace(Regex("""[^IVivlL1|!\[\]]"""), "")
+        if (romanCharsOnly.length == stripped.replace(" ", "").length &&
+            romanCharsOnly.length in 1..4 &&
+            romanCharsOnly != "L"
+        ) {
+            val normalizedRoman = romanCharsOnly
+                .replace('l', 'I')
+                .replace('L', 'I')
+                .replace('1', 'I')
+                .replace('|', 'I')
+                .replace('!', 'I')
+                .replace('[', 'I')
+                .replace(']', 'I')
+                .uppercase(Locale.ROOT)
+            ROMAN_HEADER_MAP[normalizedRoman]?.let { return it }
+        }
 
         val cleaned = stripped
-            .replace(Regex("""\b(?:PERIOD|PER\.?|NO\.?)\b""", RegexOption.IGNORE_CASE), "")
+            .uppercase(Locale.ROOT)
             .replace(Regex("[^A-Z0-9|!]"), "")
             .trim()
         if (cleaned.isEmpty()) return null
