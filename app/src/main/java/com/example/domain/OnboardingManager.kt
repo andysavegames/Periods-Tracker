@@ -69,7 +69,7 @@ object OnboardingValidator {
         return !hasExistingSavedAppData
     }
 
-    fun isTeacherNameValid(teacherName: String): Boolean = teacherName.trim().isNotEmpty()
+    fun isTeacherNameValid(teacherName: String): Boolean = true
 
     fun scheduledClassCount(appData: AppData): Int {
         return appData.tt.values.sumOf { row -> row.count { it.trim().isNotEmpty() } }
@@ -86,7 +86,7 @@ object OnboardingValidator {
         wizardState: OnboardingWizardState
     ): Boolean = when (step) {
         OnboardingStep.WELCOME -> true
-        OnboardingStep.TEACHER_PROFILE -> isTeacherNameValid(appData.teacher)
+        OnboardingStep.TEACHER_PROFILE -> true
         OnboardingStep.ALARMS_AND_SOUND -> true
         OnboardingStep.TIMETABLE -> wizardState.timetableConfirmed && scheduledClassCount(appData) > 0
         OnboardingStep.BELL_TIMINGS -> wizardState.bellsConfirmed && appData.bells.isNotEmpty()
@@ -97,8 +97,7 @@ object OnboardingValidator {
         appData: AppData,
         wizardState: OnboardingWizardState
     ): Boolean {
-        return isTeacherNameValid(appData.teacher) &&
-            wizardState.timetableConfirmed &&
+        return wizardState.timetableConfirmed &&
             scheduledClassCount(appData) > 0 &&
             wizardState.bellsConfirmed &&
             appData.bells.isNotEmpty() &&
@@ -110,8 +109,7 @@ object OnboardingValidator {
         appData: AppData,
         wizardState: OnboardingWizardState
     ): String? = when (step) {
-        OnboardingStep.TEACHER_PROFILE ->
-            if (!isTeacherNameValid(appData.teacher)) "Enter your teacher name to continue." else null
+        OnboardingStep.TEACHER_PROFILE -> null
         OnboardingStep.TIMETABLE ->
             if (!wizardState.timetableConfirmed || scheduledClassCount(appData) == 0) {
                 "Scan your timetable photo, import an Excel/CSV file, or paste your timetable to continue."
@@ -125,7 +123,6 @@ object OnboardingValidator {
                 null
             }
         OnboardingStep.LAB_AND_FINISH -> when {
-            !isTeacherNameValid(appData.teacher) -> "Teacher name is required."
             !wizardState.timetableConfirmed || scheduledClassCount(appData) == 0 -> "Weekly timetable setup is required."
             !wizardState.bellsConfirmed || appData.bells.isEmpty() -> "Bell timings setup is required."
             !isLabRequirementSatisfied(appData) -> "Upload the other teacher's timetable (or turn off Computer Lab Free) to finish."

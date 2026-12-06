@@ -24,6 +24,7 @@ import com.example.domain.BackupModule
 import com.example.domain.BellNoticeOcrScanner
 import com.example.domain.BellNoticeParseResult
 import com.example.domain.BellNoticeParser
+import com.example.domain.BitmapScanUtils
 import com.example.domain.ComputerLabComparator
 import com.example.domain.ComputerLabLiveStatus
 import com.example.domain.GeminiVisionScanner
@@ -859,20 +860,24 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun scanBellNoticeImage(uri: Uri) {
         viewModelScope.launch {
             _isScanningBellImage.value = true
-            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.BELL_NOTICE, uri)
+            val ctx = getApplication<Application>().applicationContext
+            val stableUri = withContext(Dispatchers.IO) {
+                BitmapScanUtils.cachePickedPhotoUri(ctx, uri)
+            }
+            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.BELL_NOTICE, stableUri)
             val includeSnack = appData.value.snackBreakEnabled
             try {
                 val result = withContext(Dispatchers.IO) {
                     BellNoticeOcrScanner.scanImageUri(
-                        context = getApplication<Application>().applicationContext,
-                        uri = uri,
+                        context = ctx,
+                        uri = stableUri,
                         includeSnackBreak = includeSnack
                     )
                 }
                 if (result.success) {
                     _activePhotoSession.value = PhotoScanSession(
                         target = PhotoScanTarget.BELL_NOTICE,
-                        uri = uri,
+                        uri = stableUri,
                         rotationDegrees = result.appliedRotationDegrees,
                         cropRect = NormalizedCropRect()
                     )
@@ -881,7 +886,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     _pendingPhotoCrop.value = PhotoCropRequest(
                         target = PhotoScanTarget.BELL_NOTICE,
-                        uri = uri,
+                        uri = stableUri,
                         initialRotationDegrees = 0,
                         initialCropRect = NormalizedCropRect(),
                         hintMessage = result.errorMessage
@@ -946,18 +951,22 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun scanTimetableImage(uri: Uri) {
         viewModelScope.launch {
             _isScanningTimetableImage.value = true
-            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.TIMETABLE, uri)
+            val ctx = getApplication<Application>().applicationContext
+            val stableUri = withContext(Dispatchers.IO) {
+                BitmapScanUtils.cachePickedPhotoUri(ctx, uri)
+            }
+            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.TIMETABLE, stableUri)
             try {
                 val result = withContext(Dispatchers.IO) {
                     TimetableGridOcrScanner.scanImageUri(
-                        context = getApplication<Application>().applicationContext,
-                        uri = uri
+                        context = ctx,
+                        uri = stableUri
                     )
                 }
                 if (result.success) {
                     _activePhotoSession.value = PhotoScanSession(
                         target = PhotoScanTarget.TIMETABLE,
-                        uri = uri,
+                        uri = stableUri,
                         rotationDegrees = result.appliedRotationDegrees,
                         cropRect = NormalizedCropRect()
                     )
@@ -966,7 +975,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     _pendingPhotoCrop.value = PhotoCropRequest(
                         target = PhotoScanTarget.TIMETABLE,
-                        uri = uri,
+                        uri = stableUri,
                         initialRotationDegrees = 0,
                         initialCropRect = NormalizedCropRect(),
                         hintMessage = result.errorMessage
@@ -1040,18 +1049,22 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     fun scanLabTeacherTimetablePhoto(uri: Uri) {
         viewModelScope.launch {
             _isScanningLabTeacherImage.value = true
-            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.LAB_TEACHER, uri)
+            val ctx = getApplication<Application>().applicationContext
+            val stableUri = withContext(Dispatchers.IO) {
+                BitmapScanUtils.cachePickedPhotoUri(ctx, uri)
+            }
+            _activePhotoSession.value = PhotoScanSession(PhotoScanTarget.LAB_TEACHER, stableUri)
             try {
                 val result = withContext(Dispatchers.IO) {
                     TimetableGridOcrScanner.scanImageUri(
-                        context = getApplication<Application>().applicationContext,
-                        uri = uri
+                        context = ctx,
+                        uri = stableUri
                     )
                 }
                 if (result.success) {
                     _activePhotoSession.value = PhotoScanSession(
                         target = PhotoScanTarget.LAB_TEACHER,
-                        uri = uri,
+                        uri = stableUri,
                         rotationDegrees = result.appliedRotationDegrees,
                         cropRect = NormalizedCropRect()
                     )
@@ -1060,7 +1073,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     _pendingPhotoCrop.value = PhotoCropRequest(
                         target = PhotoScanTarget.LAB_TEACHER,
-                        uri = uri,
+                        uri = stableUri,
                         initialRotationDegrees = 0,
                         initialCropRect = NormalizedCropRect(),
                         hintMessage = result.errorMessage
@@ -1245,9 +1258,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         if (_isAiVisionScanning.value) return
         viewModelScope.launch {
             val normalizedRot = ((rotationDegrees % 360) + 360) % 360
-            _activePhotoSession.value = PhotoScanSession(target, uri, normalizedRot, cropRect)
             _isAiVisionScanning.value = true
             val ctx = getApplication<Application>().applicationContext
+            val stableUri = withContext(Dispatchers.IO) {
+                BitmapScanUtils.cachePickedPhotoUri(ctx, uri)
+            }
+            _activePhotoSession.value = PhotoScanSession(target, stableUri, normalizedRot, cropRect)
             try {
                 when (target) {
                     PhotoScanTarget.BELL_NOTICE -> {
@@ -1255,7 +1271,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         val result = withContext(Dispatchers.IO) {
                             GeminiVisionScanner.scanBellNoticeImage(
                                 context = ctx,
-                                uri = uri,
+                                uri = stableUri,
                                 includeSnackBreak = includeSnack,
                                 rotationDegrees = normalizedRot,
                                 cropRect = cropRect
@@ -1276,7 +1292,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         val result = withContext(Dispatchers.IO) {
                             GeminiVisionScanner.scanTimetableImage(
                                 context = ctx,
-                                uri = uri,
+                                uri = stableUri,
                                 rotationDegrees = normalizedRot,
                                 cropRect = cropRect
                             )

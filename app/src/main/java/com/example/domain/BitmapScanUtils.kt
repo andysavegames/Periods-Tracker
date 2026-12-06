@@ -1,11 +1,19 @@
 package com.example.domain
 
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import androidx.annotation.RequiresApi
+import java.io.File
+import java.io.InputStream
 import kotlin.math.roundToInt
 
 /**
@@ -30,56 +38,69 @@ data class NormalizedCropRect(
 }
 
 /**
- * Memory-safe EXIF-aware bitmap loader, rotator, and cropper shared by the offline OCR scanners,
- * the interactive Crop & Rotate screen, and the optional Firebase AI Logic Vision scanner.
+ * Memory-safe, format-resilient EXIF-aware bitmap loader, rotator, and cropper shared by the
+ * offline OCR scanners, the interactive Crop & Rotate screen, and the optional AI Vision scanner.
+ *
+ * Supports JPEG, PNG, WebP, HEIC/HEIF, AVIF, and virtual/cloud Photo Picker URIs by caching picked
+ * images once into app-private cache and decoding via [ImageDecoder] (API 28+, software allocator)
+ * with multi-stage [BitmapFactory] + EXIF fallbacks.
  */
 object BitmapScanUtils {
+
+    private const val TAG = "BitmapScanUtils"
+    private const val SCAN_CACHE_DIR = "scan_cache"
+    private const val MAX_CACHED_FILES = 6
+
+    /**
+     * Copies a picked `content://` photo URI once into app-private cache so repeated reads across
+     * Offline OCR, Crop & Rotate preview, Rotate & Rescan, and AI Vision never suffer from
+     * Photo Picker stream exhaustion or temporary URI permission expiry.
+     *
+     * Falls back to returning the original [uri] if caching is not needed or cannot read the stream.
+     */
+    fun cachePickedPhotoUri(context: Context, uri: Uri): Uri {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val existing = uri.path?.let { File(it) }
+            if (existing != null && existing.exists() && existing.length() > 0L) {
+                return uri
+            }
+        }
+        return runCatching {
+            val cacheDir = File(context.cacheDir, SCAN_CACHE_DIR).apply { mkdirs() }
+            pruneOldCacheFiles(cacheDir)
+            val destFile = File(
+                cacheDir,
+                "picked_${System.currentTimeMillis()}_${uri.toString().hashCode().toUInt()}.img"
+            )
+            val copied = copyUriToFile(context.contentResolver, uri, destFile)
+            if (copied && destFile.exists() && destFile.length() > 0L) {
+                Uri.fromFile(destFile)
+            } else {
+                destFile.delete()
+                uri
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "cachePickedPhotoUri failed for $uri: ${err.message}")
+        }.getOrDefault(uri)
+    }
 
     fun loadUprightBitmap(
         context: Context,
         uri: Uri,
         maxEdgePx: Int = 1800
     ): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
-
-        val srcW = bounds.outWidth
-        val srcH = bounds.outHeight
-        if (srcW <= 0 || srcH <= 0) return null
-
-        var sampleSize = 1
-        while (maxOf(srcW / sampleSize, srcH / sampleSize) > maxEdgePx * 2) {
-            sampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return null
-
-        val exifRotation = readExifRotationDegrees(context, uri)
-        val oriented = if (exifRotation != 0) {
-            rotateBitmap(decoded, exifRotation).also {
-                if (it !== decoded) decoded.recycle()
+        val rawBitmap: Bitmap? = if (uri.scheme.equals("file", ignoreCase = true)) {
+            val file = uri.path?.let { File(it) }
+            if (file != null && file.exists() && file.length() > 0L) {
+                decodeLocalFile(file, maxEdgePx)
+            } else {
+                null
             }
         } else {
-            decoded
+            decodeContentUri(context, uri, maxEdgePx)
         }
 
-        // Scale down precisely if still larger than maxEdgePx
-        val longEdge = maxOf(oriented.width, oriented.height)
-        if (longEdge <= maxEdgePx) return oriented
-        val scale = maxEdgePx.toFloat() / longEdge.toFloat()
-        val targetW = (oriented.width * scale).roundToInt().coerceAtLeast(1)
-        val targetH = (oriented.height * scale).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
-        if (scaled !== oriented) oriented.recycle()
-        return scaled
+        return rawBitmap?.let { ensureSoftwareArgb8888AndScaled(it, maxEdgePx) }
     }
 
     fun applyRotationAndCrop(
@@ -125,19 +146,214 @@ object BitmapScanUtils {
         return if (mod < 0) mod + 360 else mod
     }
 
-    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+    private fun decodeLocalFile(file: File, maxEdgePx: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            decodeWithImageDecoder(ImageDecoder.createSource(file), maxEdgePx)?.let { return it }
+        }
+        decodeFileWithBitmapFactory(file, maxEdgePx)?.let { return it }
+        return null
+    }
+
+    private fun decodeContentUri(context: Context, uri: Uri, maxEdgePx: Int): Bitmap? {
+        val resolver = context.contentResolver
+
+        // Stage 1 (API 28+): ImageDecoder directly on ContentResolver (handles HEIC/AVIF/WebP + EXIF)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            decodeWithImageDecoder(ImageDecoder.createSource(resolver, uri), maxEdgePx)?.let { return it }
+        }
+
+        // Stage 2: Copy stream once to a seekable temp file and decode with ImageDecoder -> BitmapFactory
+        val tempFile = runCatching {
+            val cacheDir = File(context.cacheDir, SCAN_CACHE_DIR).apply { mkdirs() }
+            File.createTempFile("decode_", ".img", cacheDir)
+        }.getOrNull()
+
+        if (tempFile != null) {
+            try {
+                if (copyUriToFile(resolver, uri, tempFile) && tempFile.length() > 0L) {
+                    decodeLocalFile(tempFile, maxEdgePx)?.let { return it }
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
+
+        // Stage 3: Direct ParcelFileDescriptor fallback
+        return decodeFileDescriptorFallback(resolver, uri, maxEdgePx)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeWithImageDecoder(
+        source: ImageDecoder.Source,
+        maxEdgePx: Int
+    ): Bitmap? = runCatching {
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = false
+            val srcW = info.size.width
+            val srcH = info.size.height
+            val longEdge = maxOf(srcW, srcH)
+            if (longEdge > maxEdgePx && srcW > 0 && srcH > 0) {
+                val scale = maxEdgePx.toFloat() / longEdge.toFloat()
+                val targetW = (srcW * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (srcH * scale).roundToInt().coerceAtLeast(1)
+                decoder.setTargetSize(targetW, targetH)
+            }
+        }
+    }.onFailure { err ->
+        Log.w(TAG, "ImageDecoder stage failed: ${err.message}")
+    }.getOrNull()
+
+    private fun decodeFileWithBitmapFactory(file: File, maxEdgePx: Int): Bitmap? {
+        val path = file.absolutePath
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(path, bounds) }
+
+        val decoded = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxEdgePx * 2) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
+        } else {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
+        } ?: return null
+
+        val exifRotation = readExifRotationFromFile(path)
+        return if (exifRotation != 0) {
+            rotateBitmap(decoded, exifRotation).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+    }
+
+    private fun decodeFileDescriptorFallback(
+        resolver: ContentResolver,
+        uri: Uri,
+        maxEdgePx: Int
+    ): Bitmap? = runCatching {
+        resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val fd = pfd.fileDescriptor
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFileDescriptor(fd, null, bounds)
+            val sampleSize = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                var s = 1
+                while (maxOf(bounds.outWidth / s, bounds.outHeight / s) > maxEdgePx * 2) {
+                    s *= 2
+                }
+                s
+            } else {
+                1
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFileDescriptor(fd, null, opts) ?: return@use null
+            val exifRotation = readExifRotationFromUri(resolver, uri)
+            if (exifRotation != 0) {
+                rotateBitmap(decoded, exifRotation).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+        }
+    }.onFailure { err ->
+        Log.w(TAG, "FileDescriptor decode failed for $uri: ${err.message}")
+    }.getOrNull()
+
+    private fun ensureSoftwareArgb8888AndScaled(source: Bitmap, maxEdgePx: Int): Bitmap {
+        val softwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            source.config == Bitmap.Config.HARDWARE
+        ) {
+            source.copy(Bitmap.Config.ARGB_8888, false).also { source.recycle() }
+        } else {
+            source
+        }
+
+        val longEdge = maxOf(softwareBitmap.width, softwareBitmap.height)
+        if (longEdge <= maxEdgePx) return softwareBitmap
+        val scale = maxEdgePx.toFloat() / longEdge.toFloat()
+        val targetW = (softwareBitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val targetH = (softwareBitmap.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(softwareBitmap, targetW, targetH, true)
+        if (scaled !== softwareBitmap) softwareBitmap.recycle()
+        return scaled
+    }
+
+    private fun copyUriToFile(resolver: ContentResolver, uri: Uri, destFile: File): Boolean {
+        val inputStream = openResilientInputStream(resolver, uri) ?: return false
         return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                when (ExifInterface(stream).getAttributeInt(
+            inputStream.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                }
+            }
+            destFile.length() > 0L
+        }.onFailure { err ->
+            Log.w(TAG, "copyUriToFile failed for $uri: ${err.message}")
+        }.getOrDefault(false)
+    }
+
+    private fun openResilientInputStream(resolver: ContentResolver, uri: Uri): InputStream? {
+        runCatching { resolver.openInputStream(uri) }.getOrNull()?.let { return it }
+        runCatching {
+            resolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream()
+        }.getOrNull()?.let { return it }
+        runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.createInputStream()
+        }.getOrNull()?.let { return it }
+        runCatching {
+            resolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd)
+            }
+        }.getOrNull()?.let { return it }
+        return null
+    }
+
+    private fun pruneOldCacheFiles(cacheDir: File) {
+        runCatching {
+            val files = cacheDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+            if (files.size > MAX_CACHED_FILES) {
+                files.drop(MAX_CACHED_FILES).forEach { it.delete() }
+            }
+        }
+    }
+
+    private fun readExifRotationFromFile(path: String): Int = runCatching {
+        orientationToDegrees(
+            ExifInterface(path).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        )
+    }.getOrDefault(0)
+
+    private fun readExifRotationFromUri(resolver: ContentResolver, uri: Uri): Int = runCatching {
+        openResilientInputStream(resolver, uri)?.use { stream ->
+            orientationToDegrees(
+                ExifInterface(stream).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                    else -> 0
-                }
-            } ?: 0
-        }.getOrDefault(0)
+                )
+            )
+        } ?: 0
+    }.getOrDefault(0)
+
+    private fun orientationToDegrees(orientation: Int): Int = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+        else -> 0
     }
 }

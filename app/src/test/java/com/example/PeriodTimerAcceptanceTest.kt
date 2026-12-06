@@ -1407,11 +1407,11 @@ class PeriodTimerAcceptanceTest {
         assertFalse(OnboardingValidator.shouldShowOnStartup(savedOnboardingCompleted = true, hasExistingSavedAppData = false))
         assertTrue(OnboardingValidator.shouldShowOnStartup(savedOnboardingCompleted = false, hasExistingSavedAppData = true))
 
-        // 2. Teacher name required on Step 2
+        // 2. Teacher name is optional on Step 2 and Finish Setup
         val baseWizard = OnboardingWizardState()
         val blankTeacher = defaultData.copy(teacher = "   ")
-        assertFalse(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TEACHER_PROFILE, blankTeacher, baseWizard))
-        assertNotNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.TEACHER_PROFILE, blankTeacher, baseWizard))
+        assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TEACHER_PROFILE, blankTeacher, baseWizard))
+        assertNull(OnboardingValidator.blockingReasonForStep(OnboardingStep.TEACHER_PROFILE, blankTeacher, baseWizard))
 
         val namedTeacher = defaultData.copy(teacher = "Mr. Verma")
         assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TEACHER_PROFILE, namedTeacher, baseWizard))
@@ -1425,6 +1425,14 @@ class PeriodTimerAcceptanceTest {
         val confirmedWizard = baseWizard.copy(timetableConfirmed = true, bellsConfirmed = true)
         assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.TIMETABLE, namedTeacher, confirmedWizard))
         assertTrue(OnboardingValidator.canAdvanceFromStep(OnboardingStep.BELL_TIMINGS, namedTeacher, confirmedWizard))
+        assertTrue(OnboardingValidator.canFinishSetup(blankTeacher.copy(labFreeEnabled = false), confirmedWizard))
+        assertNull(
+            OnboardingValidator.blockingReasonForStep(
+                OnboardingStep.LAB_AND_FINISH,
+                blankTeacher.copy(labFreeEnabled = false),
+                confirmedWizard
+            )
+        )
 
         // 4. Computer Lab Free conditional requirement on Step 6
         val labOffData = namedTeacher.copy(labFreeEnabled = false, labTeacherTt = emptyMap())

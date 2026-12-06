@@ -241,14 +241,13 @@ internal fun TeacherProfileStepContent(
     onUpdateSettings: ((AppData) -> AppData) -> Unit
 ) {
     var teacherDraft by remember(appData.teacher) { mutableStateOf(appData.teacher) }
-    val nameValid = OnboardingValidator.isTeacherNameValid(teacherDraft)
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         StepHeaderCard(
             icon = Icons.Default.Person,
             title = "Teacher Profile & Look",
-            subtitle = "Enter your name so it appears in the app header, widgets, and exported class notes.",
-            badgeText = "Required"
+            subtitle = "Optionally add your name for the app header, widgets, and exported class notes, or leave it blank.",
+            badgeText = "Optional"
         )
 
         Card(
@@ -266,18 +265,12 @@ internal fun TeacherProfileStepContent(
                         teacherDraft = next
                         onUpdateSettings { it.copy(teacher = next) }
                     },
-                    label = { Text("Teacher Name *") },
+                    label = { Text("Teacher Name (Optional)") },
                     placeholder = { Text("e.g. Mr. Sharma or Ms. Anita") },
                     singleLine = true,
-                    isError = !nameValid,
+                    isError = false,
                     supportingText = {
-                        Text(
-                            if (nameValid) {
-                                "Shown in the top bar and home screen widgets."
-                            } else {
-                                "Please enter your name to continue."
-                            }
-                        )
+                        Text("Optional — shown in the top bar and widgets. Leave blank to continue without a name.")
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1013,8 +1006,8 @@ internal fun LabAndFinishStepContent(
                 )
                 ChecklistSummaryRow(
                     label = "Teacher Name",
-                    value = appData.teacher.ifBlank { "Missing" },
-                    ok = OnboardingValidator.isTeacherNameValid(appData.teacher)
+                    value = appData.teacher.trim().ifBlank { "Skipped (optional)" },
+                    ok = true
                 )
                 ChecklistSummaryRow(
                     label = "Alarms & Sound",

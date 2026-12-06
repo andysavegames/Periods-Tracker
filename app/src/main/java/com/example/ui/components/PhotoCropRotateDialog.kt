@@ -106,26 +106,36 @@ fun PhotoCropRotateDialog(
     }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isLoadingPreview by remember { mutableStateOf(true) }
+    var previewLoadError by remember { mutableStateOf<String?>(null) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
     val isBusy = isScanningOffline || isScanningAi
+    val hasPreview = previewBitmap != null
 
     LaunchedEffect(uri, rotationDegrees) {
         isLoadingPreview = true
-        val loaded = withContext(Dispatchers.IO) {
-            val base = BitmapScanUtils.loadUprightBitmap(context, uri, maxEdgePx = 1280)
-                ?: return@withContext null
-            if (rotationDegrees == 0) {
-                base
-            } else {
-                BitmapScanUtils.rotateBitmap(base, rotationDegrees).also {
-                    if (it !== base) base.recycle()
+        previewLoadError = null
+        val loadOutcome = withContext(Dispatchers.IO) {
+            runCatching {
+                val base = BitmapScanUtils.loadUprightBitmap(context, uri, maxEdgePx = 1280)
+                    ?: return@runCatching null
+                if (rotationDegrees == 0) {
+                    base
+                } else {
+                    BitmapScanUtils.rotateBitmap(base, rotationDegrees).also {
+                        if (it !== base) base.recycle()
+                    }
                 }
             }
         }
+        val loaded = loadOutcome.getOrNull()
         val old = previewBitmap
         previewBitmap = loaded
         old?.recycle()
+        if (loaded == null) {
+            previewLoadError = loadOutcome.exceptionOrNull()?.message
+                ?: "Could not decode this image file. Please close and pick another photo (JPG, PNG, or screenshot)."
+        }
         isLoadingPreview = false
     }
 
@@ -193,7 +203,7 @@ fun PhotoCropRotateDialog(
                             rotationDegrees = 0
                             cropRect = NormalizedCropRect()
                         },
-                        enabled = !isBusy,
+                        enabled = !isBusy && hasPreview,
                         modifier = Modifier.testTag("crop_reset_button")
                     ) {
                         Icon(
@@ -246,8 +256,55 @@ fun PhotoCropRotateDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBitmap
-                    if (isLoadingPreview || bmp == null) {
+                    if (isLoadingPreview) {
                         CircularProgressIndicator(color = BusYellow)
+                    } else if (bmp == null) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .testTag("crop_preview_error_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = null,
+                                    tint = BusYellow,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = "Unable to preview this photo",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = previewLoadError
+                                        ?: "This image could not be decoded. Please close and pick another photo.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                                Button(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BusYellow,
+                                        contentColor = BusYellowDarkInk
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("crop_error_close_button")
+                                ) {
+                                    Text("Close & Pick Another Photo", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     } else {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -402,7 +459,7 @@ fun PhotoCropRotateDialog(
                                     rotationDegrees = (rotationDegrees + 90) % 360
                                     cropRect = NormalizedCropRect()
                                 },
-                                enabled = !isBusy,
+                                enabled = !isBusy && hasPreview,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                                 modifier = Modifier
@@ -417,7 +474,7 @@ fun PhotoCropRotateDialog(
 
                             OutlinedButton(
                                 onClick = { cropRect = NormalizedCropRect() },
-                                enabled = !isBusy && !cropRect.isFullImage,
+                                enabled = !isBusy && hasPreview && !cropRect.isFullImage,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                                 modifier = Modifier
@@ -437,7 +494,7 @@ fun PhotoCropRotateDialog(
                         ) {
                             Button(
                                 onClick = { onScanOffline(rotationDegrees, cropRect) },
-                                enabled = !isBusy,
+                                enabled = !isBusy && hasPreview,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -462,7 +519,7 @@ fun PhotoCropRotateDialog(
 
                             Button(
                                 onClick = { onScanWithAiVision(rotationDegrees, cropRect) },
-                                enabled = !isBusy,
+                                enabled = !isBusy && hasPreview,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = BusYellow,
