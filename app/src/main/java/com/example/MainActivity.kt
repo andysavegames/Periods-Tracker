@@ -197,6 +197,7 @@ private fun PeriodTimerAppShell(
     val activePhotoSession by viewModel.activePhotoSession.collectAsStateWithLifecycle()
     val pendingPhotoCrop by viewModel.pendingPhotoCrop.collectAsStateWithLifecycle()
     val isAiVisionScanning by viewModel.isAiVisionScanning.collectAsStateWithLifecycle()
+    val aiVisionErrorBanner by viewModel.aiVisionErrorBanner.collectAsStateWithLifecycle()
     val liveLabStatus by viewModel.liveLabStatus.collectAsStateWithLifecycle()
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
     val draftState by viewModel.draftState.collectAsStateWithLifecycle()
@@ -753,6 +754,8 @@ private fun PeriodTimerAppShell(
                             onToggleSnackBreak = viewModel::setSnackBreakEnabled,
                             hasActiveBellPhoto = activePhotoSession?.target == PhotoScanTarget.BELL_NOTICE,
                             isRescanningBellPhoto = isScanningBellImage || isAiVisionScanning,
+                            bellAiErrorBanner = aiVisionErrorBanner,
+                            onDismissBellAiErrorBanner = viewModel::clearAiVisionErrorBanner,
                             onRotateAndRescanBellPhoto = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.BELL_NOTICE) },
                             onOpenCropRotateBellPhoto = { viewModel.openCropForActivePhoto(PhotoScanTarget.BELL_NOTICE) },
                             onScanBellPhotoWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.BELL_NOTICE) },
@@ -973,6 +976,8 @@ private fun PeriodTimerAppShell(
             },
             hasActivePhoto = activePhotoSession?.target == PhotoScanTarget.TIMETABLE,
             isRescanning = isScanningTimetableImage || isAiVisionScanning,
+            inlineErrorMessage = aiVisionErrorBanner,
+            onDismissInlineError = viewModel::clearAiVisionErrorBanner,
             onRotateAndRescan = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.TIMETABLE) },
             onOpenCropRotate = { viewModel.openCropForActivePhoto(PhotoScanTarget.TIMETABLE) },
             onScanWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.TIMETABLE) }
@@ -994,6 +999,8 @@ private fun PeriodTimerAppShell(
                 },
                 hasActivePhoto = activePhotoSession?.target == PhotoScanTarget.BELL_NOTICE,
                 isRescanning = isScanningBellImage || isAiVisionScanning,
+                inlineErrorMessage = aiVisionErrorBanner,
+                onDismissInlineError = viewModel::clearAiVisionErrorBanner,
                 onRotateAndRescan = { viewModel.rotateAndRescanActivePhoto(PhotoScanTarget.BELL_NOTICE) },
                 onOpenCropRotate = { viewModel.openCropForActivePhoto(PhotoScanTarget.BELL_NOTICE) },
                 onScanWithAiVision = { viewModel.rescanActivePhotoWithAiVision(PhotoScanTarget.BELL_NOTICE) },

@@ -200,6 +200,13 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private val _isAiVisionScanning = MutableStateFlow(false)
     val isAiVisionScanning: StateFlow<Boolean> = _isAiVisionScanning.asStateFlow()
 
+    private val _aiVisionErrorBanner = MutableStateFlow<String?>(null)
+    val aiVisionErrorBanner: StateFlow<String?> = _aiVisionErrorBanner.asStateFlow()
+
+    fun clearAiVisionErrorBanner() {
+        _aiVisionErrorBanner.value = null
+    }
+
     private val _pendingBackupImport = MutableStateFlow<ParsedBackupArchive?>(null)
     val pendingBackupImport: StateFlow<ParsedBackupArchive?> = _pendingBackupImport.asStateFlow()
 
@@ -916,6 +923,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissPendingBellParse() {
         _pendingBellParse.value = null
+        _aiVisionErrorBanner.value = null
         if (_activePhotoSession.value?.target == PhotoScanTarget.BELL_NOTICE &&
             _pendingPhotoCrop.value?.target != PhotoScanTarget.BELL_NOTICE
         ) {
@@ -950,6 +958,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun scanTimetableImage(uri: Uri) {
         viewModelScope.launch {
+            _aiVisionErrorBanner.value = null
             _isScanningTimetableImage.value = true
             val ctx = getApplication<Application>().applicationContext
             val stableUri = withContext(Dispatchers.IO) {
@@ -1002,6 +1011,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissPendingTimetableParse() {
         _pendingTimetableParse.value = null
+        _aiVisionErrorBanner.value = null
         if (_activePhotoSession.value?.target == PhotoScanTarget.TIMETABLE &&
             _pendingPhotoCrop.value?.target != PhotoScanTarget.TIMETABLE
         ) {
@@ -1159,6 +1169,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         cropRect: NormalizedCropRect
     ) {
         viewModelScope.launch {
+            _aiVisionErrorBanner.value = null
             val normalizedRot = ((rotationDegrees % 360) + 360) % 360
             _activePhotoSession.value = PhotoScanSession(target, uri, normalizedRot, cropRect)
             when (target) {
@@ -1258,6 +1269,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         if (_isAiVisionScanning.value) return
         viewModelScope.launch {
             val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+            _aiVisionErrorBanner.value = null
             _isAiVisionScanning.value = true
             val ctx = getApplication<Application>().applicationContext
             val stableUri = withContext(Dispatchers.IO) {
@@ -1279,10 +1291,12 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         if (result.success) {
                             _pendingPhotoCrop.value = null
+                            _aiVisionErrorBanner.value = null
                             _pendingBellParse.value = result
                             showMessage("AI Vision detected ${result.slots.size} bell slots.")
                         } else {
                             val err = result.errorMessage ?: "AI Vision could not read the bell notice."
+                            _aiVisionErrorBanner.value = err
                             _pendingPhotoCrop.value = _pendingPhotoCrop.value?.copy(hintMessage = err)
                             showMessage(err)
                         }
@@ -1299,6 +1313,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         if (result.success) {
                             _pendingPhotoCrop.value = null
+                            _aiVisionErrorBanner.value = null
                             if (target == PhotoScanTarget.TIMETABLE) {
                                 _pendingTimetableParse.value = result
                             } else {
@@ -1307,6 +1322,7 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                             showMessage("AI Vision detected ${result.detectedClassCount} classes.")
                         } else {
                             val err = result.errorMessage ?: "AI Vision could not read the timetable."
+                            _aiVisionErrorBanner.value = err
                             _pendingPhotoCrop.value = _pendingPhotoCrop.value?.copy(hintMessage = err)
                             showMessage(err)
                         }

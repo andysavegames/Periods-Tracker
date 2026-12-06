@@ -2222,6 +2222,119 @@ class PeriodTimerAcceptanceTest {
         assertEquals("CLA 3A", bisectedResult.grid["6"]!![0])
     }
 
+    @Test
+    fun check50_sidewaysCroppedTopBorder_mergedDayAndPeriodI_tiltedHeader_andSmartTypoCleanup() {
+        // Reproduces exact v1.0.3 sideways-photo failure:
+        // 1) Topmost border above DAY|I..VIII missed (hLines starts at MONDAY top = 190)
+        // 2) Vertical border between DAY and Period I missed (20..370 holds BOTH DAY and Period I)
+        // 3) Slightly tilted header ("INSTRUCTOR" 2px higher than "COMPUTER")
+        // 4) Small-text OCR garbles ("COMPUTER SB", "LIBRARY IB", "ART ZB", "COMPUTER 34", "GAMES JA", "BRARY", "COMPU'TER", "JART 3A", lone "H")
+        val croppedSidewaysGrid = DetectedTableGrid(
+            width = 1800,
+            height = 960,
+            verticalLines = listOf(20, 370, 550, 730, 910, 1020, 1200, 1380, 1560, 1740),
+            horizontalLines = listOf(190, 310, 430, 550, 670, 790, 910),
+            columnInternalHorizontalCoverage = listOf(1f, 1f, 1f, 1f, 0f, 1f, 1f, 1f, 1f)
+        )
+        fun b(text: String, cx: Int, cy: Int, w: Int = 84, h: Int = 24) =
+            OcrBoxPiece(text, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+        val pieces = listOf(
+            // Tilted title line where right word is 2px higher than left word
+            b("COMPUTER", 120, 52, 130, 24),
+            b("INSTRUCTOR", 275, 50, 145, 24),
+            // Virtual header band above hLines[0] = 190
+            b("DAY", 95, 145, 70, 24),
+            b("I", 280, 145, 24, 24),
+            b("II", 460, 145, 32, 24),
+            b("III", 640, 145, 42, 24),
+            b("IV", 820, 145, 36, 24),
+            b("V", 1110, 145, 28, 24),
+            b("VI", 1290, 145, 36, 24),
+            b("VII", 1470, 145, 44, 24),
+            b("VIII", 1650, 145, 54, 24),
+            // Day rows + Period I inside 20..370 + Periods II..VIII + vertical LUNCH
+            b("MONDAY", 95, 250, 110, 24),
+            b("COMPUTER 5A", 460, 250),
+            b("ART 2B", 640, 250),
+            b("COMPUTER 3A", 820, 250),
+            b("COMPU'TER 4A", 1290, 250),
+            b("ART 1B", 1470, 250),
+            b("LIBRARY 5A", 1650, 250),
+
+            b("TUESDAY", 95, 370, 110, 24),
+            b("COMPUTER 3B", 280, 370),
+            b("COMPUTER 4B", 460, 370),
+            b("BRARY 5B", 640, 370),
+            b("COMPUTER SB", 820, 370),
+            b("L", 965, 370, 20, 22),
+            b("ART ZB", 1290, 370),
+            b("VE 6A", 1650, 370),
+
+            b("WEDNESDAY", 95, 490, 118, 24),
+            b("COMPUTER 3B", 280, 490),
+            b("COMPUTER 5A", 460, 490),
+            b("LIBRARY 3B", 820, 490),
+            b("U", 965, 490, 20, 22),
+            b("JART 3A", 1110, 490),
+            b("LIBRARY 5A", 1290, 490),
+            b("ART 4B", 1470, 490),
+
+            b("THURSDAY", 95, 610, 112, 24),
+            b("ART 1A", 460, 610),
+            b("COMPUTER SB", 640, 610),
+            b("H", 820, 610, 20, 22), // stray vertical LUNCH bleed into free Period IV cell
+            b("N", 965, 610, 20, 22),
+            b("LIBRARY IB", 1110, 610),
+            b("COMPUTER 4B", 1290, 610),
+            b("ART 2A", 1470, 610),
+            b("VE 68", 1650, 610),
+
+            b("FRIDAY", 95, 730, 96, 24),
+            b("LIBRARY 3A", 460, 730),
+            b("ART 1A", 640, 730),
+            b("C", 965, 730, 20, 22),
+            b("ART IB", 1110, 730),
+            b("COMPUTER 4A", 1290, 730),
+            b("GAMES JA", 1470, 730),
+
+            b("SATURDAY", 95, 850, 112, 24),
+            b("CLA 3A", 280, 850),
+            b("LIBRARY 1B", 640, 850),
+            b("COMPUTER 34", 820, 850),
+            b("H", 965, 850, 20, 22),
+            b("ART 3A", 1110, 850),
+            b("ART 4A", 1290, 850),
+            b("LIBRARY 1A", 1650, 850)
+        )
+
+        val res = TimetableGridParser.parseOcrPieces(pieces, croppedSidewaysGrid)
+        assertTrue(res.success)
+        // Header title must NOT flip to "INSTRUCTOR COMPUTER"
+        assertEquals("COMPUTER INSTRUCTOR", res.detectedHeaderTitle)
+        // Period I must NOT be dropped, and Period VIII must NOT be empty!
+        assertEquals("COMPUTER 3B", res.grid["2"]!![0])
+        assertEquals("COMPUTER 3B", res.grid["3"]!![0])
+        assertEquals("CLA 3A", res.grid["6"]!![0])
+        assertEquals("COMPUTER 5A", res.grid["1"]!![1])
+        assertEquals("LIBRARY 5A", res.grid["1"]!![7])
+        assertEquals("VE 6A", res.grid["2"]!![7])
+        assertEquals("VE 6B", res.grid["4"]!![7])
+        assertEquals("LIBRARY 1A", res.grid["6"]!![7])
+        // Smart school OCR typo cleanup & stray "H" bleed removal
+        assertEquals("COMPUTER 4A", res.grid["1"]!![5])
+        assertEquals("LIBRARY 5B", res.grid["2"]!![2])
+        assertEquals("COMPUTER 5B", res.grid["2"]!![3])
+        assertEquals("ART 2B", res.grid["2"]!![5])
+        assertEquals("ART 3A", res.grid["3"]!![4])
+        assertEquals("COMPUTER 5B", res.grid["4"]!![2])
+        assertEquals("", res.grid["4"]!![3]) // lone "H" bleed stripped!
+        assertEquals("LIBRARY 1B", res.grid["4"]!![4])
+        assertEquals("ART 1B", res.grid["5"]!![4])
+        assertEquals("GAMES 3A", res.grid["5"]!![6])
+        assertEquals("COMPUTER 3A", res.grid["6"]!![3])
+    }
+
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")

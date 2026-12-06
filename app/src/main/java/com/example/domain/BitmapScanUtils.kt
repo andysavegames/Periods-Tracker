@@ -4,8 +4,12 @@ import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -144,6 +148,104 @@ object BitmapScanUtils {
     fun normalizeRotationDegrees(degrees: Int): Int {
         val mod = degrees % 360
         return if (mod < 0) mod + 360 else mod
+    }
+
+    /**
+     * Prepares a rotated/cropped timetable or bell-notice bitmap for high-accuracy offline OCR:
+     * 1. Upscales small/compressed photos (e.g. WhatsApp screenshots) so small serif class codes
+     *    ("5A", "3B", "1B") are large enough for ML Kit text recognition.
+     * 2. Applies an adaptive paper-white / ink-black contrast stretch via Skia ColorMatrix so
+     *    dim gray paper backgrounds become crisp high-contrast sheets without amplifying noise.
+     *
+     * Always returns a freshly allocated ARGB_8888 bitmap (caller must recycle when done).
+     */
+    fun enhanceForOcr(
+        source: Bitmap,
+        minShortEdgePx: Int = 920,
+        maxLongEdgePx: Int = 2200
+    ): Bitmap {
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val shortEdge = minOf(srcW, srcH)
+        val longEdge = maxOf(srcW, srcH)
+
+        val desiredScale = if (shortEdge < minShortEdgePx) {
+            val up = (minShortEdgePx.toFloat() / shortEdge.toFloat()).coerceAtMost(3.0f)
+            val maxAllowed = (maxLongEdgePx.toFloat() / longEdge.toFloat()).coerceAtLeast(1.0f)
+            minOf(up, maxAllowed)
+        } else {
+            1.0f
+        }
+
+        val targetW = (srcW * desiredScale).roundToInt().coerceAtLeast(srcW)
+        val targetH = (srcH * desiredScale).roundToInt().coerceAtLeast(srcH)
+
+        // Sample luminance percentiles to adaptively whiten gray paper without clipping clean scans
+        val hist = IntArray(256)
+        val stepX = (srcW / 64).coerceAtLeast(1)
+        val stepY = (srcH / 64).coerceAtLeast(1)
+        var totalSamples = 0
+        var y = 0
+        while (y < srcH) {
+            var x = 0
+            while (x < srcW) {
+                val c = source.getPixel(x, y)
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val luma = ((77 * r + 150 * g + 29 * b) shr 8).coerceIn(0, 255)
+                hist[luma]++
+                totalSamples++
+                x += stepX
+            }
+            y += stepY
+        }
+
+        val lowTarget = (totalSamples * 0.06f).roundToInt().coerceAtLeast(1)
+        val highTarget = (totalSamples * 0.86f).roundToInt().coerceAtLeast(lowTarget + 1)
+        var acc = 0
+        var pLow = 35
+        var pHigh = 235
+        var foundLow = false
+        for (v in 0..255) {
+            acc += hist[v]
+            if (!foundLow && acc >= lowTarget) {
+                pLow = v
+                foundLow = true
+            }
+            if (acc >= highTarget) {
+                pHigh = v
+                break
+            }
+        }
+
+        val span = (pHigh - pLow).coerceAtLeast(45)
+        val gain = if (pHigh < 225 || span < 175) {
+            (236f / span.toFloat()).coerceIn(1.08f, 2.25f)
+        } else {
+            1.08f
+        }
+        val offset = (12f - pLow * gain).coerceIn(-210f, 30f)
+
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val grayMatrix = ColorMatrix().apply { setSaturation(0f) }
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                gain, 0f, 0f, 0f, offset,
+                0f, gain, 0f, 0f, offset,
+                0f, 0f, gain, 0f, offset,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        grayMatrix.postConcat(contrastMatrix)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(grayMatrix)
+        }
+        val srcRect = android.graphics.Rect(0, 0, srcW, srcH)
+        val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
+        canvas.drawBitmap(source, srcRect, dstRect, paint)
+        return out
     }
 
     private fun decodeLocalFile(file: File, maxEdgePx: Int): Bitmap? {

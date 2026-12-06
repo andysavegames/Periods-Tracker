@@ -169,6 +169,8 @@ fun ParsedTimetableReviewDialog(
     onApply: (grid: Map<String, List<String>>, updatedTeacherName: String?) -> Unit,
     hasActivePhoto: Boolean = false,
     isRescanning: Boolean = false,
+    inlineErrorMessage: String? = null,
+    onDismissInlineError: (() -> Unit)? = null,
     onRotateAndRescan: (() -> Unit)? = null,
     onOpenCropRotate: (() -> Unit)? = null,
     onScanWithAiVision: (() -> Unit)? = null
@@ -359,6 +361,50 @@ fun ParsedTimetableReviewDialog(
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text("AI Vision", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!inlineErrorMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("timetable_review_inline_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(18.dp)
+                                )
+                                Text(
+                                    text = inlineErrorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (onDismissInlineError != null) {
+                                    IconButton(
+                                        onClick = onDismissInlineError,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Dismiss error",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }

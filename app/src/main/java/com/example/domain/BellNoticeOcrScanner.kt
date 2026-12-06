@@ -116,68 +116,73 @@ object BellNoticeOcrScanner {
         includeSnackBreak: Boolean,
         totalRotationDegrees: Int
     ): BellNoticeParseResult {
-        val detectedGrid = TableGridDetector.detectFromBitmap(bitmap)
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        val enhanced = BitmapScanUtils.enhanceForOcr(bitmap)
+        return try {
+            val detectedGrid = TableGridDetector.detectFromBitmap(enhanced)
+            val inputImage = InputImage.fromBitmap(enhanced, 0)
 
-        val pieces = suspendCancellableCoroutine<Result<List<OcrTextPiece>>> { cont ->
-            recognizer.process(inputImage)
-                .addOnSuccessListener { visionText ->
-                    val collected = mutableListOf<OcrTextPiece>()
-                    for (block in visionText.textBlocks) {
-                        for (line in block.lines) {
-                            val box = line.boundingBox
-                            if (box != null) {
-                                collected.add(
-                                    OcrTextPiece(
-                                        text = line.text,
-                                        left = box.left,
-                                        top = box.top,
-                                        bottom = box.bottom,
-                                        right = box.right
+            val pieces = suspendCancellableCoroutine<Result<List<OcrTextPiece>>> { cont ->
+                recognizer.process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        val collected = mutableListOf<OcrTextPiece>()
+                        for (block in visionText.textBlocks) {
+                            for (line in block.lines) {
+                                val box = line.boundingBox
+                                if (box != null) {
+                                    collected.add(
+                                        OcrTextPiece(
+                                            text = line.text,
+                                            left = box.left,
+                                            top = box.top,
+                                            bottom = box.bottom,
+                                            right = box.right
+                                        )
                                     )
-                                )
-                            } else {
-                                val fallbackTop = collected.size * 20
-                                collected.add(
-                                    OcrTextPiece(
-                                        text = line.text,
-                                        left = 0,
-                                        top = fallbackTop,
-                                        bottom = fallbackTop + 18,
-                                        right = (line.text.length * 8).coerceAtLeast(10)
+                                } else {
+                                    val fallbackTop = collected.size * 20
+                                    collected.add(
+                                        OcrTextPiece(
+                                            text = line.text,
+                                            left = 0,
+                                            top = fallbackTop,
+                                            bottom = fallbackTop + 18,
+                                            right = (line.text.length * 8).coerceAtLeast(10)
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
+                        if (cont.isActive) cont.resume(Result.success(collected))
                     }
-                    if (cont.isActive) cont.resume(Result.success(collected))
-                }
-                .addOnFailureListener { err ->
-                    if (cont.isActive) cont.resume(Result.failure(err))
-                }
-        }
-
-        return pieces.fold(
-            onSuccess = { extracted ->
-                BellNoticeParser.parseOcrPieces(
-                    pieces = extracted,
-                    includeSnackBreak = includeSnackBreak,
-                    horizontalDividers = detectedGrid.horizontalLines
-                ).copy(
-                    scanEngineLabel = "Offline OCR",
-                    appliedRotationDegrees = totalRotationDegrees
-                )
-            },
-            onFailure = { err ->
-                BellNoticeParseResult(
-                    success = false,
-                    includeSnackBreak = includeSnackBreak,
-                    errorMessage = "Offline text scan failed: ${err.message}",
-                    scanEngineLabel = "Offline OCR",
-                    appliedRotationDegrees = totalRotationDegrees
-                )
+                    .addOnFailureListener { err ->
+                        if (cont.isActive) cont.resume(Result.failure(err))
+                    }
             }
-        )
+
+            pieces.fold(
+                onSuccess = { extracted ->
+                    BellNoticeParser.parseOcrPieces(
+                        pieces = extracted,
+                        includeSnackBreak = includeSnackBreak,
+                        horizontalDividers = detectedGrid.horizontalLines
+                    ).copy(
+                        scanEngineLabel = "Offline OCR",
+                        appliedRotationDegrees = totalRotationDegrees
+                    )
+                },
+                onFailure = { err ->
+                    BellNoticeParseResult(
+                        success = false,
+                        includeSnackBreak = includeSnackBreak,
+                        errorMessage = "Offline text scan failed: ${err.message}",
+                        scanEngineLabel = "Offline OCR",
+                        appliedRotationDegrees = totalRotationDegrees
+                    )
+                }
+            )
+        } finally {
+            enhanced.recycle()
+        }
     }
 
     private fun scoreCandidate(res: BellNoticeParseResult): Int {

@@ -384,19 +384,43 @@ object TimetableGridParser {
         val hLines = detectedGrid.horizontalLines.sorted()
         if (rawVLines.size < 7 || hLines.size < 6) return null
 
-        // Bisect any suspiciously wide (~2x or ~3x) column interval caused by a missed faint vertical line
         val rawColSpans = (0 until rawVLines.lastIndex).map { i -> rawVLines[i + 1] - rawVLines[i] }
         val sortedSpans = rawColSpans.sorted()
         val medianSpan = sortedSpans[sortedSpans.size / 2].toDouble().coerceAtLeast(24.0)
 
+        // Build column intervals, adding virtual outer edge columns when outer borders sit off-frame
         val expandedCols = mutableListOf<Triple<Int, Int, Float>>() // (left, right, internalCoverage)
+        val leftOutsideCount = pieces.count { p ->
+            p.centerX < detectedGrid.verticalBorderXAt(rawVLines.first(), p.centerY) - 4.0 &&
+                p.centerY >= hLines.first() - 20.0 && p.centerY <= hLines.last() + 20.0
+        }
+        if (rawVLines.first() > medianSpan * 0.42 && leftOutsideCount >= 2) {
+            expandedCols.add(Triple(0, rawVLines.first(), 1f))
+        }
+
         for (i in 0 until rawVLines.lastIndex) {
             val l = rawVLines[i]
             val r = rawVLines[i + 1]
             val cov = detectedGrid.columnInternalHorizontalCoverage.getOrNull(i) ?: 1f
             val ratio = (r - l).toDouble() / medianSpan
+            val isLeftmostWithWeekdayAndContent = i == 0 && ratio in 1.65..2.55 && run {
+                val midX = (l + r) / 2.0
+                val leftWeekdays = pieces.count { p ->
+                    p.centerX in l.toDouble()..midX && matchWeekdayToken(p.text) != null
+                }
+                val rightNonWeekdays = pieces.count { p ->
+                    p.centerX in midX..r.toDouble() &&
+                        p.centerY >= hLines.first() - 20.0 &&
+                        matchWeekdayToken(p.text) == null
+                }
+                leftWeekdays >= 2 && rightNonWeekdays >= 2
+            }
             when {
-                // Skip bisecting the leftmost DAY column (i == 0) unless it's absurdly wide
+                isLeftmostWithWeekdayAndContent -> {
+                    val mid = (l + r) / 2
+                    expandedCols.add(Triple(l, mid, cov))
+                    expandedCols.add(Triple(mid, r, cov))
+                }
                 i > 0 && ratio in 1.68..2.48 -> {
                     val mid = (l + r) / 2
                     expandedCols.add(Triple(l, mid, cov))
@@ -413,12 +437,20 @@ object TimetableGridParser {
             }
         }
 
-        val colIntervals = expandedCols.map { it.first to it.second }
-        val colCoverages = expandedCols.map { it.third }
+        val rightOutsideCount = pieces.count { p ->
+            p.centerX > detectedGrid.verticalBorderXAt(rawVLines.last(), p.centerY) + 4.0 &&
+                p.centerY >= hLines.first() - 20.0 && p.centerY <= hLines.last() + 20.0
+        }
+        if (detectedGrid.width - rawVLines.last() > medianSpan * 0.42 && rightOutsideCount >= 2) {
+            expandedCols.add(Triple(rawVLines.last(), detectedGrid.width, 1f))
+        }
+
+        val mutableCols = expandedCols.toMutableList()
         val rowIntervals = (0 until hLines.lastIndex).map { i -> hLines[i] to hLines[i + 1] }
+        val avgRowH = rowIntervals.map { it.second - it.first }.average().coerceAtLeast(24.0)
 
         fun findColIdx(cx: Double, cy: Double): Int =
-            colIntervals.indexOfFirst { (l, r) ->
+            mutableCols.indexOfFirst { (l, r, _) ->
                 cx >= detectedGrid.verticalBorderXAt(l, cy) && cx <= detectedGrid.verticalBorderXAt(r, cy)
             }
 
@@ -470,14 +502,67 @@ object TimetableGridParser {
         val minDayRowIdx = dayRowMap.values.min()
         val maxDayRowIdx = dayRowMap.values.max()
 
-        // 2. Locate period header row above Monday
-        val headerRowIdx = (0 until minDayRowIdx).maxByOrNull { rIdx ->
+        // Guard against DAY swallowing Period I when the vertical line between DAY and I is missing:
+        // if non-weekday class entries sit cleanly to the right of the weekday labels inside dayColIdx, split it!
+        val dayPiecesInCol = pieces.filter { p ->
+            findColIdx(p.centerX, p.centerY) == dayColIdx &&
+                findRowIdx(p.centerX, p.centerY) in minDayRowIdx..maxDayRowIdx &&
+                matchWeekdayToken(p.text) != null
+        }
+        if (dayPiecesInCol.size >= 2) {
+            val dayRights = dayPiecesInCol.map { it.right.toDouble() }.sorted()
+            val medianDayRight = dayRights[dayRights.size / 2]
+            val swallowedPeriodPieces = pieces.filter { p ->
+                val rIdx = findRowIdx(p.centerX, p.centerY)
+                findColIdx(p.centerX, p.centerY) == dayColIdx &&
+                    rIdx in minDayRowIdx..maxDayRowIdx &&
+                    matchWeekdayToken(p.text) == null &&
+                    p.left.toDouble() > medianDayRight + 4.0 &&
+                    !FOOTER_NOISE_REGEX.containsMatchIn(p.text)
+            }
+            val swallowedDistinctRows = swallowedPeriodPieces.map { findRowIdx(it.centerX, it.centerY) }.distinct().size
+            if (swallowedDistinctRows >= 2) {
+                val minSwallowedLeft = swallowedPeriodPieces.minOf { it.left.toDouble() }
+                val (origL, origR, origCov) = mutableCols[dayColIdx]
+                val splitX = ((medianDayRight + minSwallowedLeft) / 2.0).toInt().coerceIn(origL + 10, origR - 10)
+                mutableCols[dayColIdx] = Triple(origL, splitX, origCov)
+                mutableCols.add(dayColIdx + 1, Triple(splitX, origR, origCov))
+            }
+        }
+
+        val colIntervals = mutableCols.map { it.first to it.second }
+        val colCoverages = mutableCols.map { it.third }
+
+        // 2. Locate period header row above Monday — supporting a virtual header band above hLines[0]
+        // when the topmost outer border of the timetable was missed or cropped off!
+        val bestGridHeaderRow = (0 until minDayRowIdx).maxByOrNull { rIdx ->
             pieces.count { p ->
                 findRowIdx(p.centerX, p.centerY) == rIdx &&
                     findColIdx(p.centerX, p.centerY) > dayColIdx &&
                     matchPeriodHeaderToken(p.text) != null
             }
-        } ?: (minDayRowIdx - 1).coerceAtLeast(0)
+        }
+        val bestGridHeaderHits = if (bestGridHeaderRow != null) {
+            pieces.count { p ->
+                findRowIdx(p.centerX, p.centerY) == bestGridHeaderRow &&
+                    findColIdx(p.centerX, p.centerY) > dayColIdx &&
+                    matchPeriodHeaderToken(p.text) != null
+            }
+        } else {
+            0
+        }
+
+        val topGridY = hLines.first().toDouble()
+        val virtualHeaderMinY = topGridY - avgRowH * 1.65
+        val virtualHeaderPiecesAll = pieces.filter { p ->
+            val borderY = detectedGrid.horizontalBorderYAt(hLines.first(), p.centerX)
+            p.centerY in (borderY - avgRowH * 1.65)..borderY &&
+                findColIdx(p.centerX, p.centerY) > dayColIdx
+        }
+        val virtualHeaderHits = virtualHeaderPiecesAll.count { matchPeriodHeaderToken(it.text) != null }
+        val useVirtualHeaderBand = bestGridHeaderRow == null ||
+            (bestGridHeaderHits == 0 && virtualHeaderHits > 0) ||
+            (minDayRowIdx == 0 && virtualHeaderHits > 0)
 
         // 3. Classify every column to the right of DAY as Break vs Period
         val rightCols = (dayColIdx + 1) until colIntervals.size
@@ -492,9 +577,13 @@ object TimetableGridParser {
         for (cIdx in rightCols) {
             val (colL, colR) = colIntervals[cIdx]
             val colW = (colR - colL).toDouble()
-            val headerPieces = pieces.filter { p ->
-                findColIdx(p.centerX, p.centerY) == cIdx &&
-                    findRowIdx(p.centerX, p.centerY) == headerRowIdx
+            val headerPieces = if (useVirtualHeaderBand) {
+                virtualHeaderPiecesAll.filter { p -> findColIdx(p.centerX, p.centerY) == cIdx }
+            } else {
+                pieces.filter { p ->
+                    findColIdx(p.centerX, p.centerY) == cIdx &&
+                        findRowIdx(p.centerX, p.centerY) == bestGridHeaderRow
+                }
             }
             val headerCombined = headerPieces.sortedBy { it.centerX }.joinToString(" ") { it.text }.trim()
             val headerPeriod = matchPeriodHeaderToken(headerCombined)
@@ -632,7 +721,14 @@ object TimetableGridParser {
             warnings.add("Ignored ${breakCols.size} break columns (Food/Snack/Lunch) and aligned Periods I–VIII using table borders.")
         }
 
-        val headerRowTopY = rowIntervals[headerRowIdx].first.toDouble()
+        val headerRowTopY = if (useVirtualHeaderBand) {
+            virtualHeaderPiecesAll
+                .filter { matchPeriodHeaderToken(it.text) != null }
+                .minOfOrNull { it.top.toDouble() }
+                ?: virtualHeaderMinY
+        } else {
+            rowIntervals[bestGridHeaderRow!!].first.toDouble()
+        }
         val detectedTitle = extractHeaderTitle(pieces, headerRowTopY)
         val rawOcrLines = reconstructHorizontalLines(pieces)
 
@@ -654,11 +750,28 @@ object TimetableGridParser {
                 matchWeekdayToken(p.text) == null &&
                 matchPeriodHeaderToken(p.text) == null &&
                 !isBreakWord(p.text.uppercase(Locale.ROOT))
-        }.sortedWith(compareBy<OcrBoxPiece> { it.centerY }.thenBy { it.centerX })
+        }
+        if (titlePieces.isEmpty()) return null
 
-        return titlePieces
-            .map { it.text }
-            .joinToString(" ")
+        // Group into horizontal lines before sorting left-to-right so slight photo tilt never
+        // reverses words on the same line (e.g. "COMPUTER INSTRUCTOR" -> "INSTRUCTOR COMPUTER").
+        val avgH = titlePieces.map { it.height }.average().coerceAtLeast(12.0)
+        val lines = mutableListOf<MutableList<OcrBoxPiece>>()
+        for (p in titlePieces.sortedBy { it.centerY }) {
+            val existing = lines.lastOrNull()
+            if (existing != null && abs(p.centerY - existing.map { it.centerY }.average()) <= avgH * 0.75) {
+                existing.add(p)
+            } else {
+                lines.add(mutableListOf(p))
+            }
+        }
+
+        return lines
+            .sortedBy { line -> line.map { it.centerY }.average() }
+            .joinToString(" ") { line ->
+                line.sortedBy { it.centerX }.joinToString(" ") { it.text }
+            }
+            .replace(Regex("\\s+"), " ")
             .trim()
             .takeIf { it.length in 3..45 }
     }
@@ -1251,17 +1364,62 @@ object TimetableGridParser {
         return normalizeCellText(joined)
     }
 
-    private fun normalizeCellText(raw: String): String {
+    private val TRAILING_CLASS_CODE_FIXES = mapOf(
+        "SA" to "5A", "SB" to "5B", "SC" to "5C", "SD" to "5D",
+        "IA" to "1A", "IB" to "1B", "IC" to "1C", "ID" to "1D",
+        "LA" to "1A", "LB" to "1B",
+        "ZA" to "2A", "ZB" to "2B", "ZC" to "2C",
+        "JA" to "3A", "JB" to "3B",
+        "14" to "1A", "24" to "2A", "34" to "3A", "44" to "4A", "54" to "5A", "64" to "6A",
+        "18" to "1B", "28" to "2B", "38" to "3B", "48" to "4B", "58" to "5B", "68" to "6B"
+    )
+
+    private val SUBJECT_OCR_TYPO_FIXES = mapOf(
+        "BRARY" to "LIBRARY",
+        "LBRARY" to "LIBRARY",
+        "UBRARY" to "LIBRARY",
+        "LIBRAR" to "LIBRARY",
+        "COMPUTFR" to "COMPUTER",
+        "COMPUTR" to "COMPUTER",
+        "JART" to "ART",
+        "LART" to "ART"
+    )
+
+    private val LONE_BREAK_BLEED_CHARS = setOf("L", "U", "N", "C", "H")
+
+    internal fun normalizeCellText(raw: String): String {
         val cleaned = raw
             .replace("|", " ")
+            .replace("'", "")
+            .replace("`", "")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .trim(',', ';', '.', ':', '-', '—', '–')
+            .trim(',', ';', '.', ':', '-', '—', '–', '[', ']')
             .trim()
         if (cleaned.isEmpty()) return ""
         val upper = cleaned.uppercase(Locale.ROOT)
-        if (upper in FREE_PLACEHOLDERS || isBreakWord(upper)) return ""
-        return upper
+        if (upper in FREE_PLACEHOLDERS || upper in LONE_BREAK_BLEED_CHARS || isBreakWord(upper)) return ""
+
+        val tokens = upper.split(" ").filter { it.isNotBlank() }.toMutableList()
+        if (tokens.isEmpty()) return ""
+
+        // Clean unambiguous subject OCR clips/typos on leading word
+        val firstFixed = SUBJECT_OCR_TYPO_FIXES[tokens[0]]
+        if (firstFixed != null) {
+            tokens[0] = firstFixed
+        }
+
+        // Clean common small-text OCR confusions on trailing class section token (e.g. SB -> 5B, IB -> 1B, ZB -> 2B, 34 -> 3A)
+        if (tokens.size >= 2) {
+            val prevAlpha = tokens[tokens.lastIndex - 1].replace(Regex("[^A-Z]"), "")
+            val lastTok = tokens.last()
+            val fixedClass = TRAILING_CLASS_CODE_FIXES[lastTok]
+            if (prevAlpha.length >= 2 && fixedClass != null) {
+                tokens[tokens.lastIndex] = fixedClass
+            }
+        }
+
+        return tokens.joinToString(" ")
     }
 
     private fun splitPastedRow(line: String): List<String> {

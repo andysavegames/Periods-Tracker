@@ -176,14 +176,15 @@ object GeminiVisionScanner {
     }
 
     private fun formatAiError(e: Exception): String {
-        val raw = e.localizedMessage ?: "Unknown error"
+        val raw = (e.localizedMessage ?: e.javaClass.simpleName).trim()
+        val shortRaw = raw.take(140)
         val lower = raw.lowercase(Locale.ROOT)
         return when {
             "default firebaseapp is not initialized" in lower ->
                 "AI Vision is not configured in this APK build (missing Firebase google-services.json during CI). Add GOOGLE_SERVICES_JSON_BASE64 to GitHub Secrets or use Offline OCR."
-            BuildConfig.DEBUG && ("app check" in lower || "403" in lower || "attestation" in lower) ->
-                "App Check blocked AI Vision on this Debug test APK. Add FIREBASE_APPCHECK_DEBUG_TOKEN to GitHub Secrets, test AI Vision in the normal v2 Release APK, or use Offline OCR."
-            else -> "AI Vision scan failed: $raw"
+            BuildConfig.DEBUG && ("app check" in lower || "403" in lower || "attestation" in lower || "permission" in lower) ->
+                "App Check blocked AI Vision on this v1 Debug test APK ($shortRaw). Use Offline OCR here, test AI Vision in the normal v2 Release APK, or add FIREBASE_APPCHECK_DEBUG_TOKEN in GitHub Secrets."
+            else -> "AI Vision scan failed: $shortRaw"
         }
     }
 

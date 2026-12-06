@@ -121,36 +121,41 @@ object TimetableGridOcrScanner {
         bitmap: Bitmap,
         totalRotationDegrees: Int
     ): TimetableGridParseResult {
-        val detectedGrid = TableGridDetector.detectFromBitmap(bitmap)
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        val enhanced = BitmapScanUtils.enhanceForOcr(bitmap)
+        return try {
+            val detectedGrid = TableGridDetector.detectFromBitmap(enhanced)
+            val inputImage = InputImage.fromBitmap(enhanced, 0)
 
-        val extracted = suspendCancellableCoroutine<Result<List<OcrBoxPiece>>> { cont ->
-            recognizer.process(inputImage)
-                .addOnSuccessListener { visionText ->
-                    val pieces = extractBoxPieces(visionText, detectedGrid)
-                    if (cont.isActive) cont.resume(Result.success(pieces))
-                }
-                .addOnFailureListener { err ->
-                    if (cont.isActive) cont.resume(Result.failure(err))
-                }
-        }
-
-        return extracted.fold(
-            onSuccess = { pieces ->
-                TimetableGridParser.parseOcrPieces(pieces, detectedGrid).copy(
-                    scanEngineLabel = "Offline OCR",
-                    appliedRotationDegrees = totalRotationDegrees
-                )
-            },
-            onFailure = { err ->
-                TimetableGridParseResult(
-                    success = false,
-                    errorMessage = "Offline timetable scan failed: ${err.message}",
-                    scanEngineLabel = "Offline OCR",
-                    appliedRotationDegrees = totalRotationDegrees
-                )
+            val extracted = suspendCancellableCoroutine<Result<List<OcrBoxPiece>>> { cont ->
+                recognizer.process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        val pieces = extractBoxPieces(visionText, detectedGrid)
+                        if (cont.isActive) cont.resume(Result.success(pieces))
+                    }
+                    .addOnFailureListener { err ->
+                        if (cont.isActive) cont.resume(Result.failure(err))
+                    }
             }
-        )
+
+            extracted.fold(
+                onSuccess = { pieces ->
+                    TimetableGridParser.parseOcrPieces(pieces, detectedGrid).copy(
+                        scanEngineLabel = "Offline OCR",
+                        appliedRotationDegrees = totalRotationDegrees
+                    )
+                },
+                onFailure = { err ->
+                    TimetableGridParseResult(
+                        success = false,
+                        errorMessage = "Offline timetable scan failed: ${err.message}",
+                        scanEngineLabel = "Offline OCR",
+                        appliedRotationDegrees = totalRotationDegrees
+                    )
+                }
+            )
+        } finally {
+            enhanced.recycle()
+        }
     }
 
     private fun scoreCandidate(res: TimetableGridParseResult): Int {
