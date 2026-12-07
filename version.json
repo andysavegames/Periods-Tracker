@@ -1,11 +1,11 @@
 {
   "channel": "stable",
-  "versionCode": 20,
-  "versionName": "2.0.20",
-  "tagName": "v2.0.20",
-  "apkFileName": "PeriodTimer-v2.0.20.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.20/PeriodTimer-v2.0.20.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.20",
-  "releaseNotes": "Major OCR upgrade for sideways & tilted timetable photos (all 8 periods + smart school typo cleanup), optional teacher name in setup, Quick Column Shift, Crop & Rotate, Snack/Food Break toggle, and Firebase AI Vision Release/CI fixes",
-  "publishedAt": "2026-12-06"
+  "versionCode": 21,
+  "versionName": "2.0.21",
+  "tagName": "v2.0.21",
+  "apkFileName": "PeriodTimer-v2.0.21.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.21/PeriodTimer-v2.0.21.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.21",
+  "releaseNotes": "Battery optimization (live notification auto-appears at school start & auto-hides when school ends + zero background polling), Excel/CSV upload for Computer Lab other-teacher timetable, Indian Class 1\u201312 subject matcher & suggestions, separate Subject & Class fields, 1-day Week view auto-reset, Weekly Reset to default button, sideways/tilted OCR upgrade, Quick Column Shift, Crop & Rotate, and Firebase AI Vision CI fixes",
+  "publishedAt": "2026-12-07"
 }
