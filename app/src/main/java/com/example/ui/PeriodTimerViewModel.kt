@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -236,11 +237,26 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
     private var lastDownloadNotifUpdateMs: Long = 0L
 
     private var lastSyncedPhaseKey: String? = null
+    private val _isAppInForeground = MutableStateFlow(true)
+
+    fun setAppInForeground(inForeground: Boolean) {
+        val wasForeground = _isAppInForeground.value
+        _isAppInForeground.value = inForeground
+        if (inForeground && !wasForeground) {
+            _now.value = LocalDateTime.now()
+        }
+    }
 
     init {
-        // 1-second live ticker aligned to system clock
+        // Battery-optimized live ticker:
+        // - Completely suspended (0 wakeups/sec) while the app is in the background or screen is off.
+        // - Slows to 15-second ticks during SchoolOver / NoSchool when no seconds countdown is active.
+        // - Runs 1-second aligned ticks only while visible during BeforeSchool / InSlot / BetweenSlots.
         viewModelScope.launch {
             while (isActive) {
+                if (!_isAppInForeground.value) {
+                    _isAppInForeground.first { it }
+                }
                 val tick = LocalDateTime.now()
                 _now.value = tick
                 val data = appData.value
@@ -250,8 +266,15 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
                     syncSystemSurfaces(data, tick)
                 }
                 lastSyncedPhaseKey = phaseKey
-                val millisIntoSecond = System.currentTimeMillis() % 1000L
-                delay((1000L - millisIntoSecond).coerceIn(100L, 1000L))
+                val delayMs = when (evaluated.phase) {
+                    is LiveSchedulePhase.SchoolOver,
+                    is LiveSchedulePhase.NoSchool -> 15_000L
+                    else -> {
+                        val millisIntoSecond = System.currentTimeMillis() % 1000L
+                        (1000L - millisIntoSecond).coerceIn(100L, 1000L)
+                    }
+                }
+                delay(delayMs)
             }
         }
 
@@ -1108,6 +1131,45 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun importLabTeacherSpreadsheet(uri: Uri, displayName: String?) {
+        if (_activePhotoSession.value?.target == PhotoScanTarget.LAB_TEACHER) {
+            _activePhotoSession.value = null
+        }
+        viewModelScope.launch {
+            _isScanningLabTeacherImage.value = true
+            try {
+                val parseResult = withContext(Dispatchers.IO) {
+                    try {
+                        val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                        if (stream == null) {
+                            TimetableGridParseResult(
+                                success = false,
+                                errorMessage = "Unable to open selected Excel/CSV file.",
+                                scanEngineLabel = "Excel / CSV"
+                            )
+                        } else {
+                            val imported = stream.use { SpreadsheetImporter.importFromStream(it, displayName) }
+                            ComputerLabComparator.buildTimetableParseResultFromSpreadsheet(imported, displayName)
+                        }
+                    } catch (e: Exception) {
+                        TimetableGridParseResult(
+                            success = false,
+                            errorMessage = "Excel/CSV import failed: ${e.message}",
+                            scanEngineLabel = "Excel / CSV"
+                        )
+                    }
+                }
+                if (parseResult.success) {
+                    _pendingLabTeacherParse.value = parseResult
+                } else {
+                    showMessage(parseResult.errorMessage ?: "Could not detect timetable rows in this Excel/CSV file.")
+                }
+            } finally {
+                _isScanningLabTeacherImage.value = false
+            }
+        }
+    }
+
     fun openLabTeacherGridEditor() {
         if (_activePhotoSession.value?.target == PhotoScanTarget.LAB_TEACHER) {
             _activePhotoSession.value = null
@@ -1812,6 +1874,14 @@ class PeriodTimerViewModel(application: Application) : AndroidViewModel(applicat
             syncSystemSurfaces(updated)
             _showBackupNudge.value = false
             showMessage("Reset to original timetable.")
+        }
+    }
+
+    fun resetWeeklyTimetableToDefault() {
+        viewModelScope.launch {
+            val updated = repo.resetWeeklyTimetableToDefault()
+            syncSystemSurfaces(updated)
+            showMessage("Weekly timetable restored to your default schedule.")
         }
     }
 

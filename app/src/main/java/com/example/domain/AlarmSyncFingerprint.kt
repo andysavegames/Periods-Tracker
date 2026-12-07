@@ -28,6 +28,8 @@ object AlarmSyncFingerprint {
         sb.append(data.customChimeUri).append('|')
         sb.append(data.mutedDate.orEmpty()).append('|')
         sb.append(data.h24).append('|')
+        sb.append(data.ongoing).append('|')
+        sb.append(data.ongoingSchoolHoursOnly).append('|')
         sb.append(data.activeProfile.orEmpty()).append('|')
 
         // Default bell slots

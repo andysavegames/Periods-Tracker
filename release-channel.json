@@ -1,5 +1,5 @@
 {
   "stableReleaseNumber": 20,
-  "alsoBuildDebug": false,
-  "stableNotes": ""
+  "alsoBuildDebug": true,
+  "stableNotes": "Battery optimization (live notification auto-appears at school start & auto-hides when school ends + zero background polling), Excel/CSV upload for Computer Lab other-teacher timetable, Indian Class 1–12 subject matcher & suggestions, separate Subject & Class fields, 1-day Week view auto-reset, Weekly Reset to default button, sideways/tilted OCR upgrade, Quick Column Shift, Crop & Rotate, and Firebase AI Vision CI fixes"
 }

@@ -138,9 +138,13 @@ class TimetableRepository(private val context: Context) {
         val key = periodIndex.toString()
 
         var nextTt = current.tt
+        var nextBaseTt = current.baseTt
         val nextOv = current.ov.toMutableMap()
 
         if (permanent) {
+            if (nextBaseTt.isEmpty()) {
+                nextBaseTt = current.tt
+            }
             val wk = ScheduleEngine.weekdayKey(date)
             if (wk != null) {
                 val mutableRow = current.tt[wk]?.toMutableList() ?: MutableList(8) { "" }
@@ -172,6 +176,7 @@ class TimetableRepository(private val context: Context) {
 
         current.copy(
             tt = nextTt,
+            baseTt = nextBaseTt,
             ov = nextOv,
             pn = nextPn,
             tp = nextTp
@@ -372,9 +377,13 @@ class TimetableRepository(private val context: Context) {
         val iso = ScheduleEngine.isoDate(date)
 
         var nextTt = current.tt
+        var nextBaseTt = current.baseTt
         val nextOv = current.ov.toMutableMap()
 
         if (permanent) {
+            if (nextBaseTt.isEmpty()) {
+                nextBaseTt = current.tt
+            }
             val wk = ScheduleEngine.weekdayKey(date)
             if (wk != null) {
                 val row = current.tt[wk]?.toMutableList() ?: MutableList(8) { "" }
@@ -396,7 +405,7 @@ class TimetableRepository(private val context: Context) {
             nextOv[iso] = dayMap
         }
 
-        current.copy(tt = nextTt, ov = nextOv)
+        current.copy(tt = nextTt, baseTt = nextBaseTt, ov = nextOv)
     }
 
     suspend fun undoDayPeriodChange(date: LocalDate, periodIndex: Int): AppData = updateData { current ->
@@ -512,6 +521,7 @@ class TimetableRepository(private val context: Context) {
         val updatedBells = result.bells != null
         current.copy(
             tt = result.timetable ?: current.tt,
+            baseTt = result.timetable ?: current.baseTt,
             bells = result.bells ?: current.bells,
             activeProfile = if (updatedBells) null else current.activeProfile,
             sched = if (updatedBells) current.sched - todayIso else current.sched,
@@ -522,8 +532,9 @@ class TimetableRepository(private val context: Context) {
     }
 
     /**
-     * Replaces Monday–Saturday weekly period slots (I–VIII) while preserving class teaching notes,
-     * bell timing presets, holidays, and theme preferences.
+     * Replaces Monday–Saturday weekly period slots (I–VIII) and snapshots them as the teacher's
+     * default baseline timetable while preserving class teaching notes, bell timing presets,
+     * holidays, and theme preferences.
      */
     suspend fun replaceWeeklyTimetable(
         newGrid: Map<String, List<String>>,
@@ -537,9 +548,18 @@ class TimetableRepository(private val context: Context) {
         }
         current.copy(
             tt = normalized,
+            baseTt = normalized,
             teacher = updatedTeacherName?.trim()?.takeIf { it.isNotEmpty() } ?: current.teacher,
             ov = emptyMap()
         )
+    }
+
+    /**
+     * Restores the teacher's saved default/uploaded weekly timetable and clears all temporary
+     * one-day overrides while preserving notes, bell timings, holidays, syllabus, and settings.
+     */
+    suspend fun resetWeeklyTimetableToDefault(): AppData = updateData { current ->
+        applyResetWeeklyTimetable(current)
     }
 
     suspend fun resetToOriginalTimetable(): AppData = updateData { current ->
@@ -570,7 +590,9 @@ class TimetableRepository(private val context: Context) {
         }
     }
 
-    suspend fun restoreBackup(data: AppData): AppData = updateData { data }
+    suspend fun restoreBackup(data: AppData): AppData = updateData {
+        if (data.baseTt.isEmpty()) data.copy(baseTt = data.tt) else data
+    }
 
     suspend fun applySelectiveBackupImport(
         archive: ParsedBackupArchive,
@@ -694,6 +716,22 @@ class TimetableRepository(private val context: Context) {
             return current.copy(
                 activeProfile = resolved,
                 sched = nextSched
+            )
+        }
+
+        /**
+         * Pure helper for resetting the weekly timetable back to the teacher's saved default/uploaded
+         * baseline timetable while clearing temporary day overrides and preserving notes, bells, and holidays.
+         */
+        fun applyResetWeeklyTimetable(current: AppData): AppData {
+            val baseline = if (current.baseTt.isNotEmpty()) {
+                current.baseTt
+            } else {
+                DefaultSeedData.defaultTimetable()
+            }
+            return current.copy(
+                tt = baseline,
+                ov = emptyMap()
             )
         }
     }

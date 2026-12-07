@@ -869,6 +869,7 @@ internal fun LabAndFinishStepContent(
     isScanningLabTeacherImage: Boolean,
     onToggleLabFreeEnabled: (Boolean) -> Unit,
     onUploadLabTeacherPhoto: () -> Unit,
+    onUploadLabTeacherExcel: () -> Unit = {},
     onOpenPasteLabTextDialog: () -> Unit,
     onEditLabTeacherGrid: () -> Unit
 ) {
@@ -954,6 +955,20 @@ internal fun LabAndFinishStepContent(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onUploadLabTeacherExcel,
+                        enabled = !isScanningLabTeacherImage,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("onboarding_lab_upload_excel")
+                    ) {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Import Excel / CSV (.xlsx, .csv)", fontWeight = FontWeight.SemiBold)
                     }
 
                     Row(

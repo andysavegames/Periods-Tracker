@@ -89,6 +89,7 @@ data class HolidaysSettingsBackupPayload(
     val h24: Boolean = false,
     val snd: Boolean = false,
     val ongoing: Boolean = true,
+    val ongoingSchoolHoursOnly: Boolean = true,
     val deskLock: Boolean = true,
     val labFreeEnabled: Boolean = false,
     val labFreeRule: String = "free_or_non_computer",
@@ -291,6 +292,7 @@ object ModularBackupArchiver {
                     h24 = data.h24,
                     snd = data.snd,
                     ongoing = data.ongoing,
+                    ongoingSchoolHoursOnly = data.ongoingSchoolHoursOnly,
                     deskLock = data.deskLock,
                     labFreeEnabled = data.labFreeEnabled,
                     labFreeRule = data.labFreeRule,
@@ -372,6 +374,7 @@ object ModularBackupArchiver {
                     h24 = parsed.h24,
                     snd = parsed.snd,
                     ongoing = parsed.ongoing,
+                    ongoingSchoolHoursOnly = parsed.ongoingSchoolHoursOnly,
                     deskLock = parsed.deskLock,
                     labFreeEnabled = parsed.labFreeEnabled,
                     labFreeRule = parsed.labFreeRule,
@@ -462,8 +465,10 @@ object ModularBackupArchiver {
 
         if (BackupModule.TIMETABLE in selectedModules) {
             archive.timetablePayload?.let { p ->
+                val resolvedTt = if (p.tt.isNotEmpty()) p.tt else next.tt
                 next = next.copy(
-                    tt = if (p.tt.isNotEmpty()) p.tt else next.tt,
+                    tt = resolvedTt,
+                    baseTt = if (p.tt.isNotEmpty()) p.tt else next.baseTt,
                     teacher = p.teacher.ifBlank { next.teacher },
                     ov = p.ov
                 )
@@ -536,6 +541,7 @@ object ModularBackupArchiver {
                     h24 = p.h24,
                     snd = p.snd,
                     ongoing = p.ongoing,
+                    ongoingSchoolHoursOnly = p.ongoingSchoolHoursOnly,
                     deskLock = p.deskLock,
                     labFreeEnabled = p.labFreeEnabled,
                     labFreeRule = p.labFreeRule,

@@ -94,7 +94,9 @@ data class AppData(
     val autoCheckUpdates: Boolean = true,
     val ignoredUpdateTag: String = "",
     val syllabus: List<SyllabusSubjectTrack> = emptyList(),
-    val snackBreakEnabled: Boolean = false
+    val snackBreakEnabled: Boolean = false,
+    val baseTt: Map<String, List<String>> = emptyMap(),
+    val ongoingSchoolHoursOnly: Boolean = true
 )
 
 object SlotType {
@@ -156,6 +158,7 @@ object DefaultSeedData {
     fun createDefaultAppData(keepTheme: String = "auto"): AppData = AppData(
         bells = defaultBells(),
         tt = defaultTimetable(),
+        baseTt = defaultTimetable(),
         prof = defaultProfiles(),
         activeProfile = null,
         teacher = "",
@@ -165,6 +168,7 @@ object DefaultSeedData {
         h24 = false,
         snd = false,
         ongoing = true,
+        ongoingSchoolHoursOnly = true,
         deskLock = true
     )
 }

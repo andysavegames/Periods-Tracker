@@ -232,7 +232,7 @@ object GeminiVisionScanner {
                 CRITICAL RULES:
                 1. Output EXACTLY 8 items for each day array (index 0 = Period I, index 1 = Period II, ..., index 7 = Period VIII).
                 2. COMPLETELY IGNORE any break columns such as LUNCH, LAUNCH, RECESS, FOOD BREAK, SNACK, BREAKFAST, SHORT BREAK, or TIFFIN — NEVER place a break column into any of the 8 period slots, and NEVER shift Periods V–VIII out of indices 4–7.
-                3. Each cell usually has a subject on line 1 and class/section on line 2 (e.g. "COMPUTER" + "5A" -> "COMPUTER 5A", "ART" + "2B" -> "ART 2B", "LIBRARY" + "5B" -> "LIBRARY 5B", "VE" + "6A" -> "VE 6A", "CLA" + "3A" -> "CLA 3A", "GAMES" + "3A" -> "GAMES 3A"). Use uppercase single-line format.
+                3. Each cell usually has an Indian school (Classes 1–12) subject or short code on line 1 and class/section (1A–12Z) on line 2. Keep printed short codes intact and uppercase (e.g. "VE" = Vocational Education -> "VE 6A", "CI" = Computer -> "CI 5A", "COMPUTER 5A", "ART 2B", "LIBRARY 5B", "CLA 3A", "GAMES 3A", "EVS 4A", "SST 8B", "CS 11A", "IP 12B", "PHY 11A", "CHEM 12A", "BIO 11B", "ACC 12C", "BST 11C", "ECO 12C", "PHE 10A", "WE 7A", "CCA 6B"). Use uppercase single-line format.
                 4. If a cell is empty / blank, output "".
                 5. If there is a handwritten pen correction over printed text (for example a red 'B' written over 'A' in '3A'), use the handwritten correction (e.g. "LIBRARY 3B").
                 6. Ignore bottom signature footers like I/C TIME TABLE, HM, PRINCIPAL.
@@ -413,7 +413,7 @@ object GeminiVisionScanner {
                 val cleaned = if (raw in setOf("-", "--", "FREE", "NIL", "NONE", "N/A", "LUNCH", "RECESS", "BREAK", "FOOD BREAK", "SNACK", "SNACK BREAK", "BREAKFAST")) {
                     ""
                 } else {
-                    raw
+                    IndianSchoolSubjectCatalog.normalizeTimetableCell(raw)
                 }
                 if (cleaned.isNotEmpty()) classCount++
                 cleaned

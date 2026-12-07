@@ -2,6 +2,10 @@ package com.example.ui.screens
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -31,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
@@ -179,6 +184,7 @@ fun SettingsScreen(
     onToggleLabFreeEnabled: (Boolean) -> Unit = {},
     onSelectLabFreeRule: (LabFreeRule) -> Unit = {},
     onUploadLabTeacherPhoto: () -> Unit = {},
+    onUploadLabTeacherExcel: () -> Unit = {},
     onParseLabTeacherText: (String) -> Unit = {},
     onEditLabTeacherGrid: () -> Unit = {},
     onClearLabTeacherTimetable: () -> Unit = {},
@@ -240,7 +246,13 @@ fun SettingsScreen(
         append("  •  ")
         append(if (appData.h24) "24-hour" else "12-hour")
         append("  •  Lock screen ")
-        append(if (appData.ongoing) "on" else "off")
+        append(
+            when {
+                !appData.ongoing -> "off"
+                appData.ongoingSchoolHoursOnly -> "school hours"
+                else -> "always on"
+            }
+        )
     }
 
     val activeGlobalBell = ScheduleEngine.effectiveActiveProfileName(appData)
@@ -509,6 +521,103 @@ fun SettingsScreen(
                     testTag = "settings_ongoing_switch",
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(ongoing = enabled) } }
                 )
+
+                AnimatedVisibility(visible = appData.ongoing) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingSwitchRow(
+                            title = "School hours only (Battery saver)",
+                            subtitle = "Automatically appear in notifications when school starts and disappear when school is over, on Sundays, and on holidays",
+                            checked = appData.ongoingSchoolHoursOnly,
+                            testTag = "settings_ongoing_school_hours_switch",
+                            onCheckedChange = { schoolHoursOnly ->
+                                onUpdateSettings { it.copy(ongoingSchoolHoursOnly = schoolHoursOnly) }
+                            }
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.BatterySaver,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Battery Optimization Active",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                Text(
+                                    text = if (appData.ongoingSchoolHoursOnly) {
+                                        "Zero background polling when closed. Notification wakes automatically at your first bell and clears automatically when school ends."
+                                    } else {
+                                        "24/7 lock-screen mode is active. Turn on \"School hours only\" above to hide the notification overnight and save extra battery."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val launched = runCatching {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            } else {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                        data = Uri.parse("package:${context.packageName}")
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            }
+                                        }.isSuccess
+                                        if (!launched) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                        data = Uri.parse("package:${context.packageName}")
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            }.onFailure {
+                                                onShowMessage("Open Android Settings → Apps → Period Timer → Battery to check battery settings.")
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_android_battery_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.BatterySaver,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Android battery settings")
+                                }
+                            }
+                        }
+                    }
+                }
 
                 SettingSwitchRow(
                     title = "Desk Mode over lock screen",
@@ -809,6 +918,7 @@ fun SettingsScreen(
                     onToggleEnabled = onToggleLabFreeEnabled,
                     onSelectRule = onSelectLabFreeRule,
                     onUploadTeacherPhoto = onUploadLabTeacherPhoto,
+                    onUploadTeacherExcel = onUploadLabTeacherExcel,
                     onOpenPasteText = { showPasteLabTextDialog = true },
                     onEditSavedGrid = onEditLabTeacherGrid,
                     onViewWeeklyMatches = { showWeeklyLabMatchesDialog = true },

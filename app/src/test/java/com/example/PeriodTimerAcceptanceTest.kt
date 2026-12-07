@@ -2348,6 +2348,217 @@ class PeriodTimerAcceptanceTest {
         assertEquals("COMPUTER 3A", res.grid["6"]!![3])
     }
 
+    @Test
+    fun check51_indianClass1To12SubjectCatalog_fuzzyRepairShortCodesAndSuggestions() {
+        // 1. Short-code preservation across Classes 1–12
+        assertEquals("VE 6A", TimetableGridParser.normalizeCellText("VE 6A"))
+        assertEquals("CI 5A", TimetableGridParser.normalizeCellText("CI 5A"))
+        assertEquals("SST 8B", TimetableGridParser.normalizeCellText("SST 8B"))
+        assertEquals("CS 11A", TimetableGridParser.normalizeCellText("CS 11A"))
+        assertEquals("IP 12B", TimetableGridParser.normalizeCellText("IP 12B"))
+        assertEquals("PHE 10A", TimetableGridParser.normalizeCellText("PHE 10A"))
+        assertEquals("CLA 3A", TimetableGridParser.normalizeCellText("CLA 3A"))
+
+        // 2. Fuzzy OCR typo recovery on subjects & Class 1–12 sections
+        assertEquals("LIBRARY 5B", TimetableGridParser.normalizeCellText("BRARY SB"))
+        assertEquals("COMPUTER 4B", TimetableGridParser.normalizeCellText("COMPUTFR 4B"))
+        assertEquals("LIBRARY 1B", TimetableGridParser.normalizeCellText("LRI IB"))
+        assertEquals("ART 3A", TimetableGridParser.normalizeCellText("RTA 3A"))
+        assertEquals("SST 8B", TimetableGridParser.normalizeCellText("5ST 8B"))
+        assertEquals("EVS 3A", TimetableGridParser.normalizeCellText("EV5 3A"))
+        assertEquals("VE 6A", TimetableGridParser.normalizeCellText("V3 6A"))
+        assertEquals("CI 5A", TimetableGridParser.normalizeCellText("C1 5A"))
+        assertEquals("PHY 12A", TimetableGridParser.normalizeCellText("PHY I2A"))
+        assertEquals("ECO 10B", TimetableGridParser.normalizeCellText("ECO 1OB"))
+        assertEquals("CHEM 12B", TimetableGridParser.normalizeCellText("CHEM XIIB"))
+        assertEquals("SCIENCE 7B", TimetableGridParser.normalizeCellText("SCIFNCE 7B"))
+
+        // 3. Safe fallback for custom school duties (never mangled into unrelated subjects)
+        assertEquals("GATE DUTY", TimetableGridParser.normalizeCellText("GATE DUTY"))
+        assertEquals("HOUSE MEET", TimetableGridParser.normalizeCellText("HOUSE MEET"))
+
+        // 4. Quick-tap suggestions & two-field Subject + Class split/combine
+        val veSuggestions = com.example.domain.IndianSchoolSubjectCatalog.suggestSubjects("ve")
+        assertEquals("VE", veSuggestions.first().code)
+        assertTrue(veSuggestions.first().fullName.contains("Vocational", ignoreCase = true))
+
+        val ciSuggestions = com.example.domain.IndianSchoolSubjectCatalog.suggestSubjects("ci")
+        assertEquals("CI", ciSuggestions.first().code)
+        assertTrue(ciSuggestions.first().fullName.contains("Computer", ignoreCase = true))
+
+        val vocSuggestions = com.example.domain.IndianSchoolSubjectCatalog.suggestSubjects("vocational")
+        assertTrue(vocSuggestions.any { it.code == "VE" })
+
+        assertEquals("VE" to "6A", com.example.domain.IndianSchoolSubjectCatalog.splitSubjectAndClass("VE 6A"))
+        assertEquals("VE 6A", com.example.domain.IndianSchoolSubjectCatalog.combineSubjectAndClass("VE", "6a"))
+        assertEquals("LIBRARY", com.example.domain.IndianSchoolSubjectCatalog.combineSubjectAndClass("LIBRARY", ""))
+        assertEquals("", com.example.domain.IndianSchoolSubjectCatalog.combineSubjectAndClass("   ", ""))
+    }
+
+    @Test
+    fun check52_weekGridTodayOverrideAutoResetAndWeeklyDefaultReset() {
+        val monday = LocalDate.of(2026, 12, 7) // Monday
+        val tuesday = monday.plusDays(1)       // Tuesday
+
+        val savedTeacherTt = mapOf(
+            "1" to listOf("CI 5A", "VE 6A", "ART 2B", "COMPUTER 3A", "", "COMPUTER 4A", "ART 1B", "LIBRARY 5A"),
+            "2" to listOf("COMPUTER 3B", "COMPUTER 4B", "LIBRARY 5B", "COMPUTER 5B", "", "ART 2B", "", "VE 6A"),
+            "3" to listOf("COMPUTER 3B", "COMPUTER 5A", "", "LIBRARY 3B", "ART 3A", "LIBRARY 5A", "ART 4B", ""),
+            "4" to listOf("", "ART 1A", "COMPUTER 5B", "", "LIBRARY 1B", "COMPUTER 4B", "ART 2A", "VE 6B"),
+            "5" to listOf("", "LIBRARY 3A", "ART 1A", "", "ART 1B", "COMPUTER 4A", "GAMES 3A", ""),
+            "6" to listOf("CLA 3A", "", "LIBRARY 1B", "COMPUTER 3A", "ART 3A", "ART 4A", "", "LIBRARY 1A")
+        )
+        val permanentModifiedTt = savedTeacherTt + (
+            "1" to listOf("PHY 12A", "VE 6A", "ART 2B", "COMPUTER 3A", "", "COMPUTER 4A", "ART 1B", "LIBRARY 5A")
+        )
+
+        val stateWithTodayOverride = defaultData.copy(
+            tt = permanentModifiedTt,
+            baseTt = savedTeacherTt,
+            ov = mapOf(ScheduleEngine.isoDate(monday) to mapOf("1" to "SUBSTITUTION 10A")),
+            tp = mapOf("CI 5A" to listOf(TopicEntry("07/12", "Scratch loops"))),
+            hr = listOf(HolidayRange("2026-12-25", "2026-12-26", "Christmas"))
+        )
+
+        // 1. On Monday, Week grid shows Monday's 1-day override in Period II and flags it as today-only
+        assertEquals("SUBSTITUTION 10A", ScheduleEngine.weekGridCellText(stateWithTodayOverride, monday, 1, 1))
+        assertTrue(ScheduleEngine.isWeekGridCellTodayOverride(stateWithTodayOverride, monday, 1, 1))
+        // Non-overridden cells & other days show permanent tt
+        assertEquals("PHY 12A", ScheduleEngine.weekGridCellText(stateWithTodayOverride, monday, 1, 0))
+        assertFalse(ScheduleEngine.isWeekGridCellTodayOverride(stateWithTodayOverride, monday, 1, 0))
+        assertEquals("COMPUTER 3B", ScheduleEngine.weekGridCellText(stateWithTodayOverride, monday, 2, 0))
+
+        // 2. When calendar advances to Tuesday, Monday's row automatically reverts back to permanent tt!
+        assertEquals("VE 6A", ScheduleEngine.weekGridCellText(stateWithTodayOverride, tuesday, 1, 1))
+        assertFalse(ScheduleEngine.isWeekGridCellTodayOverride(stateWithTodayOverride, tuesday, 1, 1))
+
+        // 3. Weekly Reset brings back saved teacher baseline (baseTt) and clears ov without wiping notes/bells/holidays
+        val resetData = com.example.data.TimetableRepository.applyResetWeeklyTimetable(stateWithTodayOverride)
+        assertEquals(savedTeacherTt, resetData.tt)
+        assertTrue(resetData.ov.isEmpty())
+        assertEquals(stateWithTodayOverride.tp, resetData.tp)
+        assertEquals(stateWithTodayOverride.bells, resetData.bells)
+        assertEquals(stateWithTodayOverride.hr, resetData.hr)
+    }
+
+    @Test
+    fun check53_labTeacherExcelUpload_parsesAndComparesCleanly() {
+        val xlsxBytes = buildMinimalXlsx(
+            listOf(
+                listOf("Day", "Period 1", "Period 2", "Period 3", "Period 4", "Period 5", "Period 6", "Period 7", "Period 8"),
+                listOf("Monday", "COMPUTER 6A", "", "VE 7A", "COMPUTER 8A", "", "BRARY SB", "ART 2A", ""),
+                listOf("Tuesday", "", "COMPUTER 7B", "MATHS 6A", "", "COMPUTER 8B", "", "VE 7B", "LIBRARY 4A"),
+                listOf("Wednesday", "COMPUTER 6B", "", "ENGLISH 7A", "COMPUTER 8A", "", "", "HINDI 6A", ""),
+                listOf("Thursday", "", "VE 6B", "COMPUTER 7A", "", "ART 5A", "COMPUTER 8B", "", ""),
+                listOf("Friday", "COMPUTER 6A", "", "", "SCIENCE 7A", "", "COMPUTER 7B", "", "GAMES 6A"),
+                listOf("Saturday", "", "COMPUTER 6B", "LIBRARY 4B", "", "", "", "ART 3A", "")
+            )
+        )
+
+        val imported = SpreadsheetImporter.importFromStream(
+            inputStream = java.io.ByteArrayInputStream(xlsxBytes),
+            fileName = "Rahul_Sir_Timetable.xlsx"
+        )
+        assertTrue("Excel import should succeed: ${imported.errorMessage}", imported.success)
+
+        val parsedForLab = com.example.domain.ComputerLabComparator.buildTimetableParseResultFromSpreadsheet(
+            result = imported,
+            displayName = "Rahul_Sir_Timetable.xlsx"
+        )
+        assertTrue("Lab parse result should succeed", parsedForLab.success)
+        assertEquals("Excel / CSV", parsedForLab.scanEngineLabel)
+        assertEquals("Rahul Sir Timetable", parsedForLab.detectedHeaderTitle)
+        assertTrue("Should detect classes from Excel", parsedForLab.detectedClassCount >= 20)
+        // Normalization cleans OCR/typo cell entries via IndianSchoolSubjectCatalog
+        assertEquals("LIBRARY 5B", parsedForLab.grid["1"]?.get(5))
+        assertEquals("VE 7A", parsedForLab.grid["1"]?.get(2))
+        assertEquals("COMPUTER 6A", parsedForLab.grid["1"]?.get(0))
+
+        // Weekly comparison against default teacher timetable works immediately
+        val summary = com.example.domain.ComputerLabComparator.computeWeeklyComparison(
+            myTimetable = defaultData.tt,
+            otherTimetable = parsedForLab.grid,
+            rule = com.example.domain.LabFreeRule.FREE_OR_NON_COMPUTER
+        )
+        assertTrue("Expected Class 3-5 periods in comparison", summary.totalClass3To5Periods > 0)
+        assertTrue("Expected at least one free lab period", summary.freeLabPeriods > 0)
+        assertTrue("Expected at least one busy lab period", summary.busyLabPeriods > 0)
+    }
+
+    @Test
+    fun check54_batteryOptimization_schoolHoursOnlyNotificationAndZeroOvernightWakeups() {
+        val zone = java.time.ZoneId.of("UTC")
+        // Default bells: Morning assembly 07:30 - 07:50 ... Reading time 13:20 - 13:40 (Mon-Sat)
+        val batterySaverData = defaultData.copy(
+            ongoing = true,
+            ongoingSchoolHoursOnly = true,
+            hol = mapOf("2026-12-08" to true) // Mark Tuesday Dec 8 as holiday
+        )
+
+        // 1. Before school (Monday 07:15) -> notification MUST NOT show
+        val monBefore = LocalDateTime.of(2026, 12, 7, 7, 15, 0)
+        assertFalse(NotificationHelper.shouldShowOngoingNotification(batterySaverData, monBefore))
+
+        // 2. Right when school starts (Monday 07:30:00) -> notification MUST appear
+        val monStart = LocalDateTime.of(2026, 12, 7, 7, 30, 0)
+        assertTrue(NotificationHelper.shouldShowOngoingNotification(batterySaverData, monStart))
+
+        // 3. During class (Monday 08:40) -> notification MUST stay visible
+        val monClass = LocalDateTime.of(2026, 12, 7, 8, 40, 0)
+        assertTrue(NotificationHelper.shouldShowOngoingNotification(batterySaverData, monClass))
+
+        // 4. One second before school ends (Monday 13:39:59) -> still visible
+        val monLastSec = LocalDateTime.of(2026, 12, 7, 13, 39, 59)
+        assertTrue(NotificationHelper.shouldShowOngoingNotification(batterySaverData, monLastSec))
+
+        // 5. Exact moment school is over (Monday 13:40:00) and evening (20:00) -> MUST disappear
+        val monOver = LocalDateTime.of(2026, 12, 7, 13, 40, 0)
+        val monNight = LocalDateTime.of(2026, 12, 7, 20, 0, 0)
+        assertFalse(NotificationHelper.shouldShowOngoingNotification(batterySaverData, monOver))
+        assertFalse(NotificationHelper.shouldShowOngoingNotification(batterySaverData, monNight))
+
+        // 6. Holiday (Tuesday 09:00) and Sunday (Dec 13 09:00) -> MUST stay hidden
+        val tueHoliday = LocalDateTime.of(2026, 12, 8, 9, 0, 0)
+        val sundayMorning = LocalDateTime.of(2026, 12, 13, 9, 0, 0)
+        assertFalse(NotificationHelper.shouldShowOngoingNotification(batterySaverData, tueHoliday))
+        assertFalse(NotificationHelper.shouldShowOngoingNotification(batterySaverData, sundayMorning))
+
+        // 7. When battery-saver school-hours-only is turned OFF, 24/7 mode shows even after school
+        val alwaysOnData = batterySaverData.copy(ongoingSchoolHoursOnly = false)
+        assertTrue(NotificationHelper.shouldShowOngoingNotification(alwaysOnData, monOver))
+
+        // 8. Zero overnight & holiday wakeups when no widgets are pinned:
+        // Monday 13:40 (with Tuesday marked as holiday) jumps straight to Wednesday Dec 9 at 07:30!
+        val nextWakeAfterMonOver = com.example.alerts.AlertScheduler.computeNextBoundaryWakeupMillis(
+            data = batterySaverData,
+            now = monOver,
+            hasPinnedWidgets = false,
+            zone = zone
+        )
+        val expectedWedStart = LocalDateTime.of(2026, 12, 9, 7, 30, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(expectedWedStart, nextWakeAfterMonOver)
+
+        // Saturday 13:40 skips Sunday completely and jumps straight to Monday Dec 14 at 07:30!
+        val satOver = LocalDateTime.of(2026, 12, 12, 13, 40, 0)
+        val nextWakeAfterSatOver = com.example.alerts.AlertScheduler.computeNextBoundaryWakeupMillis(
+            data = batterySaverData,
+            now = satOver,
+            hasPinnedWidgets = false,
+            zone = zone
+        )
+        val expectedNextMonStart = LocalDateTime.of(2026, 12, 14, 7, 30, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(expectedNextMonStart, nextWakeAfterSatOver)
+
+        // When both ongoing notification and widgets are disabled, NO boundary wakeup alarm is scheduled at all
+        val noSurfaceWake = com.example.alerts.AlertScheduler.computeNextBoundaryWakeupMillis(
+            data = batterySaverData.copy(ongoing = false),
+            now = monClass,
+            hasPinnedWidgets = false,
+            zone = zone
+        )
+        assertNull(noSurfaceWake)
+    }
+
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")

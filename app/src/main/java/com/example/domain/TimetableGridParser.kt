@@ -1364,27 +1364,6 @@ object TimetableGridParser {
         return normalizeCellText(joined)
     }
 
-    private val TRAILING_CLASS_CODE_FIXES = mapOf(
-        "SA" to "5A", "SB" to "5B", "SC" to "5C", "SD" to "5D",
-        "IA" to "1A", "IB" to "1B", "IC" to "1C", "ID" to "1D",
-        "LA" to "1A", "LB" to "1B",
-        "ZA" to "2A", "ZB" to "2B", "ZC" to "2C",
-        "JA" to "3A", "JB" to "3B",
-        "14" to "1A", "24" to "2A", "34" to "3A", "44" to "4A", "54" to "5A", "64" to "6A",
-        "18" to "1B", "28" to "2B", "38" to "3B", "48" to "4B", "58" to "5B", "68" to "6B"
-    )
-
-    private val SUBJECT_OCR_TYPO_FIXES = mapOf(
-        "BRARY" to "LIBRARY",
-        "LBRARY" to "LIBRARY",
-        "UBRARY" to "LIBRARY",
-        "LIBRAR" to "LIBRARY",
-        "COMPUTFR" to "COMPUTER",
-        "COMPUTR" to "COMPUTER",
-        "JART" to "ART",
-        "LART" to "ART"
-    )
-
     private val LONE_BREAK_BLEED_CHARS = setOf("L", "U", "N", "C", "H")
 
     internal fun normalizeCellText(raw: String): String {
@@ -1400,26 +1379,7 @@ object TimetableGridParser {
         val upper = cleaned.uppercase(Locale.ROOT)
         if (upper in FREE_PLACEHOLDERS || upper in LONE_BREAK_BLEED_CHARS || isBreakWord(upper)) return ""
 
-        val tokens = upper.split(" ").filter { it.isNotBlank() }.toMutableList()
-        if (tokens.isEmpty()) return ""
-
-        // Clean unambiguous subject OCR clips/typos on leading word
-        val firstFixed = SUBJECT_OCR_TYPO_FIXES[tokens[0]]
-        if (firstFixed != null) {
-            tokens[0] = firstFixed
-        }
-
-        // Clean common small-text OCR confusions on trailing class section token (e.g. SB -> 5B, IB -> 1B, ZB -> 2B, 34 -> 3A)
-        if (tokens.size >= 2) {
-            val prevAlpha = tokens[tokens.lastIndex - 1].replace(Regex("[^A-Z]"), "")
-            val lastTok = tokens.last()
-            val fixedClass = TRAILING_CLASS_CODE_FIXES[lastTok]
-            if (prevAlpha.length >= 2 && fixedClass != null) {
-                tokens[tokens.lastIndex] = fixedClass
-            }
-        }
-
-        return tokens.joinToString(" ")
+        return IndianSchoolSubjectCatalog.normalizeTimetableCell(upper)
     }
 
     private fun splitPastedRow(line: String): List<String> {

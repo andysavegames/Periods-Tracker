@@ -51,6 +51,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.NotesDraftStore
 import com.example.data.PeriodSheetDraft
+import com.example.domain.IndianSchoolSubjectCatalog
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.model.DefaultSeedData
@@ -93,7 +94,12 @@ fun PeriodEditSheet(
             )
     }
 
-    var periodText by remember(target, initialText) { mutableStateOf(initialText) }
+    val initialSplit = remember(target, initialText) {
+        IndianSchoolSubjectCatalog.splitSubjectAndClass(initialText)
+    }
+    var subjectInput by remember(target, initialText) { mutableStateOf(initialSplit.first) }
+    var classInput by remember(target, initialText) { mutableStateOf(initialSplit.second) }
+    val periodText = IndianSchoolSubjectCatalog.combineSubjectAndClass(subjectInput, classInput)
     var permanent by remember(target) { mutableStateOf(target.defaultPermanent) }
     var noteText by remember(target) {
         mutableStateOf(
@@ -194,16 +200,15 @@ fun PeriodEditSheet(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Period text input
-            OutlinedTextField(
-                value = periodText,
-                onValueChange = { periodText = it },
-                label = { Text("Subject and class (e.g., COMPUTER 5A)") },
-                placeholder = { Text("Leave blank for free period") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_period_text_input")
+            // Separate Subject & Class/Section inputs with Indian Class 1–12 quick-tap chips
+            SubjectAndClassFields(
+                subjectValue = subjectInput,
+                onSubjectChange = { subjectInput = it },
+                classValue = classInput,
+                onClassChange = { classInput = it },
+                subjectTestTag = "edit_period_subject_input",
+                classTestTag = "edit_period_class_input",
+                chipTagPrefix = "edit_subject_chip"
             )
 
             // Scope choice
@@ -265,7 +270,8 @@ fun PeriodEditSheet(
                     onClick = {
                         suppressDisposeFlush = true
                         onClearDraft()
-                        periodText = ""
+                        subjectInput = ""
+                        classInput = ""
                         onMarkFree(permanent, noteText)
                     },
                     shape = RoundedCornerShape(12.dp),

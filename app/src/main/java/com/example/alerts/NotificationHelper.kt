@@ -266,13 +266,29 @@ object NotificationHelper {
         )
     }
 
+    /**
+     * Determines whether the live ongoing notification should currently be visible.
+     * When [AppData.ongoingSchoolHoursOnly] is enabled (default), the notification appears
+     * automatically at school start and disappears automatically when school is over,
+     * as well as on Sundays and holidays.
+     */
+    fun shouldShowOngoingNotification(
+        data: AppData,
+        now: LocalDateTime = LocalDateTime.now()
+    ): Boolean {
+        if (!data.ongoing) return false
+        if (!data.ongoingSchoolHoursOnly) return true
+        val live = ScheduleEngine.evaluateLiveState(data, now)
+        return ScheduleEngine.isWithinSchoolHours(live)
+    }
+
     fun updateOngoingNotification(
         context: Context,
         data: AppData,
         now: LocalDateTime = LocalDateTime.now()
     ) {
         val manager = NotificationManagerCompat.from(context)
-        if (!data.ongoing || !hasNotificationPermission(context)) {
+        if (!hasNotificationPermission(context) || !shouldShowOngoingNotification(data, now)) {
             manager.cancel(ONGOING_NOTIFICATION_ID)
             return
         }

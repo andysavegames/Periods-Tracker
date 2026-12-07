@@ -263,6 +263,39 @@ object ScheduleEngine {
         return dayOv.containsKey(periodIndex.toString())
     }
 
+    /**
+     * Resolves a cell in the Weekly Timetable grid for [weekdayNumber] (1=Mon..6=Sat).
+     * For today's weekday row, reflects any temporary one-day override on [today];
+     * once the calendar date moves to tomorrow, that weekday automatically shows its permanent [AppData.tt] schedule.
+     */
+    fun weekGridCellText(
+        data: AppData,
+        today: LocalDate,
+        weekdayNumber: Int,
+        periodIndex: Int
+    ): String {
+        val todayWeekday = if (today.dayOfWeek == DayOfWeek.SUNDAY) -1 else today.dayOfWeek.value
+        if (weekdayNumber == todayWeekday) {
+            return effectivePeriodText(data, today, periodIndex)
+        }
+        return data.tt[weekdayNumber.toString()]?.getOrNull(periodIndex)?.trim().orEmpty()
+    }
+
+    /**
+     * Returns true when a cell in the Weekly Timetable grid is currently displaying a temporary
+     * one-day modification for [today] (which will automatically revert tomorrow).
+     */
+    fun isWeekGridCellTodayOverride(
+        data: AppData,
+        today: LocalDate,
+        weekdayNumber: Int,
+        periodIndex: Int
+    ): Boolean {
+        val todayWeekday = if (today.dayOfWeek == DayOfWeek.SUNDAY) -1 else today.dayOfWeek.value
+        if (weekdayNumber != todayWeekday) return false
+        return isPeriodEdited(data, today, periodIndex)
+    }
+
     fun periodNoteKey(date: LocalDate, periodIndex: Int): String = "${isoDate(date)}-$periodIndex"
 
     fun periodNote(data: AppData, date: LocalDate, periodIndex: Int): String? =
@@ -622,6 +655,45 @@ object ScheduleEngine {
             isMutedToday = isMutedToday,
             nextRefreshEpochMillis = midnightNextDayMillis(today, zone)
         )
+    }
+
+    /**
+     * Returns true ONLY while school is actively in session (from the first bell slot start
+     * until the last bell slot ends on a school day). Returns false before school starts,
+     * after school ends, and on Sundays or holidays.
+     */
+    fun isWithinSchoolHours(liveState: LiveScheduleState): Boolean = when (liveState.phase) {
+        is LiveSchedulePhase.InSlot,
+        is LiveSchedulePhase.BetweenSlots -> true
+        is LiveSchedulePhase.BeforeSchool,
+        is LiveSchedulePhase.SchoolOver,
+        is LiveSchedulePhase.NoSchool -> false
+    }
+
+    /**
+     * Finds the exact epoch millisecond timestamp when the next school day starts (first bell slot
+     * of today if currently before school, otherwise the first bell slot of the next non-holiday
+     * school day up to 120 days ahead). Used by battery optimization to skip midnight/overnight
+     * CPU wakeups when no home-screen widgets are pinned.
+     */
+    fun nextSchoolStartEpochMillis(
+        data: AppData,
+        now: LocalDateTime,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Long? {
+        val today = now.toLocalDate()
+        val nowMs = now.atZone(zone).toInstant().toEpochMilli()
+        for (offset in 0..120) {
+            val candidate = today.plusDays(offset.toLong())
+            val (noSchool, _) = isNoSchool(data, candidate)
+            if (noSchool) continue
+            val firstSlot = effectiveBellsForDate(data, candidate).firstOrNull() ?: continue
+            val startMs = toEpochMillis(candidate, firstSlot.s, zone)
+            if (startMs > nowMs) {
+                return startMs
+            }
+        }
+        return null
     }
 
     /**

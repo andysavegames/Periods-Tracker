@@ -107,6 +107,7 @@ fun OnboardingWizardScreen(
     onToggleSnackBreak: ((Boolean) -> Unit)? = null,
     onToggleLabFreeEnabled: (Boolean) -> Unit,
     onUploadLabTeacherPhoto: () -> Unit,
+    onUploadLabTeacherExcel: () -> Unit = {},
     onParseLabTeacherText: (String) -> Unit,
     onEditLabTeacherGrid: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -251,6 +252,7 @@ fun OnboardingWizardScreen(
                             isScanningLabTeacherImage = isScanningLabTeacherImage,
                             onToggleLabFreeEnabled = onToggleLabFreeEnabled,
                             onUploadLabTeacherPhoto = onUploadLabTeacherPhoto,
+                            onUploadLabTeacherExcel = onUploadLabTeacherExcel,
                             onOpenPasteLabTextDialog = { showPasteLabDialog = true },
                             onEditLabTeacherGrid = onEditLabTeacherGrid
                         )

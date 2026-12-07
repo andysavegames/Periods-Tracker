@@ -278,4 +278,65 @@ object ComputerLabComparator {
             matches = matches
         )
     }
+
+    /**
+     * Converts a parsed Excel (.xlsx) or CSV [SpreadsheetImportResult] into a
+     * [TimetableGridParseResult] ready for the Computer Lab Review & Compare dialog.
+     * Normalizes each cell through the Indian Class 1–12 subject catalog.
+     */
+    fun buildTimetableParseResultFromSpreadsheet(
+        result: SpreadsheetImportResult,
+        displayName: String? = null
+    ): TimetableGridParseResult {
+        if (!result.success || result.timetable.isNullOrEmpty()) {
+            return TimetableGridParseResult(
+                success = false,
+                errorMessage = result.errorMessage
+                    ?: "No Mon–Sat weekly timetable rows found in this Excel/CSV file.",
+                scanEngineLabel = "Excel / CSV"
+            )
+        }
+
+        val normalizedGrid = linkedMapOf<String, List<String>>()
+        var classCount = 0
+        for (dayNum in 1..6) {
+            val key = dayNum.toString()
+            val srcRow = result.timetable[key].orEmpty()
+            val cleanedRow = List(8) { idx ->
+                val raw = srcRow.getOrNull(idx)?.trim().orEmpty()
+                val normalized = TimetableGridParser.normalizeCellText(raw)
+                if (normalized.isNotEmpty()) classCount++
+                normalized
+            }
+            normalizedGrid[key] = cleanedRow
+        }
+
+        if (classCount == 0) {
+            return TimetableGridParseResult(
+                success = false,
+                errorMessage = "The selected Excel/CSV file had no classes in Periods I–VIII.",
+                scanEngineLabel = "Excel / CSV"
+            )
+        }
+
+        val cleanFileTitle = displayName
+            ?.substringBeforeLast('.')
+            ?.replace('_', ' ')
+            ?.replace('-', ' ')
+            ?.trim()
+            ?.takeIf { it.length in 2..40 }
+
+        val detectedTitle = result.teacherName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: cleanFileTitle
+
+        return TimetableGridParseResult(
+            success = true,
+            grid = normalizedGrid,
+            detectedClassCount = classCount,
+            detectedHeaderTitle = detectedTitle,
+            scanEngineLabel = "Excel / CSV"
+        )
+    }
 }

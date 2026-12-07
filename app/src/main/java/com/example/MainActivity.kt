@@ -223,18 +223,30 @@ private fun PeriodTimerAppShell(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
-                hasExactAlarm = AlertScheduler.canScheduleExactAlarms(context)
-                if (hasCompletedInitialResume) {
-                    viewModel.refreshSystemSurfacesNow()
-                } else {
-                    hasCompletedInitialResume = true
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    viewModel.setAppInForeground(true)
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.setAppInForeground(false)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
+                    hasExactAlarm = AlertScheduler.canScheduleExactAlarms(context)
+                    if (hasCompletedInitialResume) {
+                        viewModel.refreshSystemSurfacesNow()
+                    } else {
+                        hasCompletedInitialResume = true
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            viewModel.setAppInForeground(false)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -306,6 +318,16 @@ private fun PeriodTimerAppShell(
     ) { uri ->
         if (uri != null) {
             viewModel.scanLabTeacherTimetablePhoto(uri)
+        }
+    }
+
+    // Zero-permission SAF picker for uploading another teacher's Excel/CSV timetable (Computer Lab free)
+    val labTeacherSpreadsheetPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val fileName = resolveDisplayName(context, uri)
+            viewModel.importLabTeacherSpreadsheet(uri, fileName)
         }
     }
 
@@ -452,6 +474,19 @@ private fun PeriodTimerAppShell(
         )
     }
 
+    val launchLabTeacherSpreadsheetPicker: () -> Unit = {
+        labTeacherSpreadsheetPicker.launch(
+            arrayOf(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "text/csv",
+                "text/comma-separated-values",
+                "application/csv",
+                "application/vnd.ms-excel",
+                "*/*"
+            )
+        )
+    }
+
     val launchCustomBellChimePicker: () -> Unit = {
         val existingUri = appData.customChimeUri
             .takeIf { it.isNotBlank() }
@@ -567,6 +602,7 @@ private fun PeriodTimerAppShell(
                 onToggleSnackBreak = viewModel::setSnackBreakEnabled,
                 onToggleLabFreeEnabled = viewModel::setLabFreeEnabled,
                 onUploadLabTeacherPhoto = launchLabTeacherPhotoScan,
+                onUploadLabTeacherExcel = launchLabTeacherSpreadsheetPicker,
                 onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
                 onEditLabTeacherGrid = viewModel::openLabTeacherGridEditor,
                 onShowMessage = viewModel::showMessage
@@ -700,7 +736,8 @@ private fun PeriodTimerAppShell(
                                 viewModel.openWeekCellEditor(dayNum, periodIdx)
                             },
                             onScanTimetablePhoto = launchTimetablePhotoScan,
-                            onParseTimetableText = viewModel::parseTimetableText
+                            onParseTimetableText = viewModel::parseTimetableText,
+                            onResetWeeklyTimetable = viewModel::resetWeeklyTimetableToDefault
                         )
 
                         AppTab.NOTES -> NotesScreen(
@@ -828,6 +865,7 @@ private fun PeriodTimerAppShell(
                             onToggleLabFreeEnabled = viewModel::setLabFreeEnabled,
                             onSelectLabFreeRule = viewModel::setLabFreeRule,
                             onUploadLabTeacherPhoto = launchLabTeacherPhotoScan,
+                            onUploadLabTeacherExcel = launchLabTeacherSpreadsheetPicker,
                             onParseLabTeacherText = viewModel::parseLabTeacherTimetableText,
                             onEditLabTeacherGrid = viewModel::openLabTeacherGridEditor,
                             onClearLabTeacherTimetable = viewModel::clearLabTeacherTimetable,

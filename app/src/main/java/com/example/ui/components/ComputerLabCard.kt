@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DesktopAccessDisabled
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.Button
@@ -280,6 +281,7 @@ fun ComputerLabSettingsCard(
     onToggleEnabled: (Boolean) -> Unit,
     onSelectRule: (LabFreeRule) -> Unit,
     onUploadTeacherPhoto: () -> Unit,
+    onUploadTeacherExcel: () -> Unit = {},
     onOpenPasteText: () -> Unit,
     onEditSavedGrid: () -> Unit,
     onViewWeeklyMatches: () -> Unit,
@@ -453,6 +455,29 @@ fun ComputerLabSettingsCard(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = onUploadTeacherExcel,
+                        enabled = !isScanningPhoto,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("lab_upload_teacher_excel_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Upload Excel / CSV (.xlsx, .csv)",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     // Comparison summary card OR helpful empty state
                     if (weeklySummary != null) {
                         val teacherDisplay = appData.labTeacherName.trim().ifEmpty { "Other teacher" }
@@ -538,7 +563,7 @@ fun ComputerLabSettingsCard(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Upload another teacher's timetable photo above. Before saving, you'll review the grid and pick your comparison rule—every new upload runs a fresh comparison automatically.",
+                                text = "Upload another teacher's timetable photo, Excel/CSV (.xlsx, .csv) file, or pasted text above. Before saving, you'll review the grid and pick your comparison rule—every new upload runs a fresh comparison automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)

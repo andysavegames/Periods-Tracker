@@ -63,10 +63,14 @@ class PeriodAlertReceiver : BroadcastReceiver() {
                     }
                 }
 
-                // Always refresh live lock-screen notification, widgets, and next boundary transition
-                NotificationHelper.updateOngoingNotification(appContext, data, now)
-                PeriodWidgetUpdater.updateAllWidgets(appContext, data, now)
-                AlertScheduler.rescheduleAlerts(appContext, data, now)
+                // Refresh live lock-screen notification (auto-show/hide by school hours),
+                // widgets, and only the next boundary alarm (skips full 7-day alarm rebuild unless date/settings changed)
+                AlertScheduler.syncAllSystemSurfaces(
+                    context = appContext,
+                    data = data,
+                    now = now,
+                    forceRescheduleAlarms = false
+                )
             } catch (t: Throwable) {
                 Log.e(RECEIVER_LOG_TAG, "PeriodAlertReceiver sync failed", t)
             } finally {

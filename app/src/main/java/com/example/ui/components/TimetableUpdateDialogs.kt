@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.domain.IndianSchoolSubjectCatalog
 import com.example.domain.ScheduleEngine
 import com.example.domain.TimetableGridParseResult
 import com.example.model.DefaultSeedData
@@ -815,7 +816,11 @@ fun ParsedTimetableReviewDialog(
         val dayName = PREVIEW_DAYS.firstOrNull { it.first == dayNum }?.second ?: "Day $dayNum"
         val roman = DefaultSeedData.ROMAN_PERIODS.getOrElse(pIdx) { "${pIdx + 1}" }
         val currentVal = editableGrid[dayNum]?.getOrNull(pIdx).orEmpty()
-        var draft by remember(dayNum, pIdx, currentVal) { mutableStateOf(currentVal) }
+        val initialSplit = remember(dayNum, pIdx, currentVal) {
+            IndianSchoolSubjectCatalog.splitSubjectAndClass(currentVal)
+        }
+        var subjectDraft by remember(dayNum, pIdx, currentVal) { mutableStateOf(initialSplit.first) }
+        var classDraft by remember(dayNum, pIdx, currentVal) { mutableStateOf(initialSplit.second) }
 
         AlertDialog(
             onDismissRequest = { editingCell = null },
@@ -827,16 +832,15 @@ fun ParsedTimetableReviewDialog(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        label = { Text("Subject & class (leave blank for Free)") },
-                        placeholder = { Text("e.g., LIBRARY 3B") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("preview_cell_edit_input")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SubjectAndClassFields(
+                        subjectValue = subjectDraft,
+                        onSubjectChange = { subjectDraft = it },
+                        classValue = classDraft,
+                        onClassChange = { classDraft = it },
+                        subjectTestTag = "preview_cell_edit_subject_input",
+                        classTestTag = "preview_cell_edit_class_input",
+                        chipTagPrefix = "preview_subject_chip"
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -872,9 +876,10 @@ fun ParsedTimetableReviewDialog(
             confirmButton = {
                 Button(
                     onClick = {
+                        val combined = IndianSchoolSubjectCatalog.combineSubjectAndClass(subjectDraft, classDraft)
                         val updatedRow = editableGrid[dayNum].orEmpty().toMutableList().apply {
                             while (size < 8) add("")
-                            this[pIdx] = draft.trim()
+                            this[pIdx] = combined
                         }
                         editableGrid[dayNum] = updatedRow
                         editingCell = null

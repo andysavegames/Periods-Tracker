@@ -9,11 +9,13 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.domain.AlarmSyncFingerprint
+import com.example.domain.LiveSchedulePhase
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import com.example.widget.PeriodWidgetUpdater
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 object AlertScheduler {
@@ -23,6 +25,7 @@ object AlertScheduler {
     private const val KEY_SYNC_FINGERPRINT = "scheduled_alarm_fingerprint_v1"
     private const val BOUNDARY_REQUEST_CODE = 990_001
     private const val DAILY_WORK_NAME = "period_timer_daily_reschedule"
+    private const val BOUNDARY_SAFETY_OFFSET_MS = 500L
 
     @Volatile
     private var dailyWorkerEnsured = false
@@ -34,6 +37,32 @@ object AlertScheduler {
         } else {
             true
         }
+    }
+
+    /**
+     * Pure battery-optimization planner for the next system-surface wakeup timestamp.
+     * - Returns null if both live ongoing notification and home-screen widgets are unused.
+     * - When [AppData.ongoingSchoolHoursOnly] is enabled and no widgets are pinned, jumps directly
+     *   from SchoolOver/NoSchool to the next school day's first bell slot (zero midnight or Sunday wakeups).
+     * - During BeforeSchool, wakes at firstSlot.s so the notification auto-appears right when school starts.
+     * - During InSlot/BetweenSlots, wakes at each slot boundary including lastSlot.e so the notification
+     *   auto-disappears the instant school is over.
+     */
+    fun computeNextBoundaryWakeupMillis(
+        data: AppData,
+        now: LocalDateTime,
+        hasPinnedWidgets: Boolean,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Long? {
+        if (!data.ongoing && !hasPinnedWidgets) return null
+        val live = ScheduleEngine.evaluateLiveState(data, now, zone)
+        if (data.ongoingSchoolHoursOnly &&
+            !hasPinnedWidgets &&
+            (live.phase is LiveSchedulePhase.SchoolOver || live.phase is LiveSchedulePhase.NoSchool)
+        ) {
+            return ScheduleEngine.nextSchoolStartEpochMillis(data, now, zone)
+        }
+        return live.nextRefreshEpochMillis
     }
 
     fun syncAllSystemSurfaces(
@@ -51,6 +80,9 @@ object AlertScheduler {
         if (AlarmSyncFingerprint.shouldRescheduleAlarms(previousFingerprint, currentFingerprint, forceRescheduleAlarms)) {
             rescheduleAlerts(context, data, now)
             prefs.edit().putString(KEY_SYNC_FINGERPRINT, currentFingerprint).apply()
+        } else {
+            // Lightweight update: advance only the single next boundary wakeup without rebuilding all 7-day alarms
+            scheduleNextBoundaryRefresh(context, data, now)
         }
 
         NotificationHelper.updateOngoingNotification(context, data, now)
@@ -69,7 +101,7 @@ object AlertScheduler {
         val useExact = canScheduleExactAlarms(context)
         val events = ScheduleEngine.computeScheduledAlerts(
             data = data,
-            startDate = LocalDate.now(),
+            startDate = now.toLocalDate(),
             days = 7,
             now = now
         )
@@ -99,21 +131,41 @@ object AlertScheduler {
             .putStringSet(KEY_ALARM_IDS, registeredIds)
             .apply()
 
-        // Also schedule exact refresh for the next slot boundary so widgets & ongoing status transition cleanly
-        val live = ScheduleEngine.evaluateLiveState(data, now)
-        val boundaryMs = live.nextRefreshEpochMillis
-        if (boundaryMs > System.currentTimeMillis() + 1_000L) {
-            val refreshIntent = Intent(context, PeriodAlertReceiver::class.java).apply {
-                action = DeepLinkActions.BROADCAST_BOUNDARY_REFRESH
-            }
-            val refreshPi = PendingIntent.getBroadcast(
-                context,
-                BOUNDARY_REQUEST_CODE,
-                refreshIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            scheduleSingleAlarm(alarmManager, boundaryMs, refreshPi, useExact)
+        scheduleNextBoundaryRefresh(context, data, now)
+    }
+
+    /**
+     * Schedules ONLY the single next boundary refresh alarm (school start, next period, or school end)
+     * with a +500ms offset past the minute edge so the receiver never fires milliseconds early.
+     */
+    fun scheduleNextBoundaryRefresh(
+        context: Context,
+        data: AppData,
+        now: LocalDateTime = LocalDateTime.now()
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        cancelBoundaryAlarm(context, alarmManager)
+
+        val hasPinnedWidgets = PeriodWidgetUpdater.hasAnyWidgets(context)
+        val boundaryMs = computeNextBoundaryWakeupMillis(
+            data = data,
+            now = now,
+            hasPinnedWidgets = hasPinnedWidgets
+        ) ?: return
+
+        val nowMs = System.currentTimeMillis()
+        val triggerMs = maxOf(boundaryMs + BOUNDARY_SAFETY_OFFSET_MS, nowMs + 1_500L)
+        val useExact = canScheduleExactAlarms(context)
+        val refreshIntent = Intent(context, PeriodAlertReceiver::class.java).apply {
+            action = DeepLinkActions.BROADCAST_BOUNDARY_REFRESH
         }
+        val refreshPi = PendingIntent.getBroadcast(
+            context,
+            BOUNDARY_REQUEST_CODE,
+            refreshIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleSingleAlarm(alarmManager, triggerMs, refreshPi, useExact)
     }
 
     private fun scheduleSingleAlarm(
@@ -145,6 +197,22 @@ object AlertScheduler {
         }
     }
 
+    private fun cancelBoundaryAlarm(context: Context, alarmManager: AlarmManager) {
+        val boundaryIntent = Intent(context, PeriodAlertReceiver::class.java).apply {
+            action = DeepLinkActions.BROADCAST_BOUNDARY_REFRESH
+        }
+        val boundaryPi = PendingIntent.getBroadcast(
+            context,
+            BOUNDARY_REQUEST_CODE,
+            boundaryIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (boundaryPi != null) {
+            alarmManager.cancel(boundaryPi)
+            boundaryPi.cancel()
+        }
+    }
+
     private fun cancelAllScheduledAlarms(context: Context, alarmManager: AlarmManager) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = prefs.getStringSet(KEY_ALARM_IDS, emptySet()).orEmpty()
@@ -164,20 +232,7 @@ object AlertScheduler {
                 pi.cancel()
             }
         }
-
-        val boundaryIntent = Intent(context, PeriodAlertReceiver::class.java).apply {
-            action = DeepLinkActions.BROADCAST_BOUNDARY_REFRESH
-        }
-        val boundaryPi = PendingIntent.getBroadcast(
-            context,
-            BOUNDARY_REQUEST_CODE,
-            boundaryIntent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (boundaryPi != null) {
-            alarmManager.cancel(boundaryPi)
-            boundaryPi.cancel()
-        }
+        cancelBoundaryAlarm(context, alarmManager)
     }
 
     fun ensureDailySafetyNetWorker(context: Context) {

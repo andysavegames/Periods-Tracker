@@ -29,6 +29,14 @@ object PeriodWidgetUpdater {
     private val COLOR_BUS_YELLOW = Color.parseColor("#F5C518")
     private val COLOR_MINT = Color.parseColor("#5EEAD4")
 
+    fun hasAnyWidgets(context: Context): Boolean {
+        val manager = AppWidgetManager.getInstance(context)
+        val smallIds = manager.getAppWidgetIds(ComponentName(context, PeriodWidgetSmallProvider::class.java))
+        if (smallIds.isNotEmpty()) return true
+        val mediumIds = manager.getAppWidgetIds(ComponentName(context, PeriodWidgetMediumProvider::class.java))
+        return mediumIds.isNotEmpty()
+    }
+
     fun updateAllWidgets(
         context: Context,
         data: AppData,

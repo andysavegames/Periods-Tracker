@@ -24,7 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -98,11 +101,13 @@ fun WeekScreen(
     onTapCell: (weekdayNumber: Int, periodIndex: Int) -> Unit,
     onScanTimetablePhoto: () -> Unit,
     onParseTimetableText: (String) -> Unit,
+    onResetWeeklyTimetable: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     var showPasteDialog by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
     val todayWeekdayNumber = if (today.dayOfWeek == DayOfWeek.SUNDAY) -1 else today.dayOfWeek.value
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
@@ -126,9 +131,18 @@ fun WeekScreen(
         ScheduleEngine.effectiveScheduleNameForDate(appData, today) ?: "Default bells"
     }
 
-    val weeklyClassCount = remember(appData.tt) {
+    val todayTemporaryEditCount = remember(appData, today, todayWeekdayNumber) {
+        if (todayWeekdayNumber !in 1..6) 0
+        else (0 until 8).count { pIdx ->
+            ScheduleEngine.isWeekGridCellTodayOverride(appData, today, todayWeekdayNumber, pIdx)
+        }
+    }
+
+    val weeklyClassCount = remember(appData.tt, appData.ov, today) {
         WEEK_DAYS.sumOf { (dayNum, _) ->
-            appData.tt[dayNum.toString()].orEmpty().count { it.isNotBlank() }
+            (0 until 8).count { pIdx ->
+                ScheduleEngine.weekGridCellText(appData, today, dayNum, pIdx).isNotBlank()
+            }
         }
     }
 
@@ -416,11 +430,16 @@ fun WeekScreen(
                         WEEK_DAYS.forEachIndexed { dayIdx, (dayNum, _) ->
                             val isToday = dayNum == todayWeekdayNumber
                             val nextIsToday = WEEK_DAYS.getOrNull(dayIdx + 1)?.first == todayWeekdayNumber
-                            val rowPeriods = appData.tt[dayNum.toString()].orEmpty()
 
                             Row(modifier = Modifier.height(DATA_ROW_HEIGHT)) {
                                 for (pIdx in 0 until 8) {
-                                    val raw = rowPeriods.getOrNull(pIdx)?.trim().orEmpty()
+                                    val raw = ScheduleEngine.weekGridCellText(appData, today, dayNum, pIdx)
+                                    val isTodayOverride = ScheduleEngine.isWeekGridCellTodayOverride(
+                                        appData,
+                                        today,
+                                        dayNum,
+                                        pIdx
+                                    )
                                     val parsed = ScheduleEngine.parsePeriodText(raw)
                                     val isFree = parsed.isFree
                                     val hasNotes = !isFree && ScheduleEngine.topicsForClass(appData, raw).isNotEmpty()
@@ -441,6 +460,23 @@ fun WeekScreen(
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                             .testTag("week_cell_${dayNum}_$pIdx")
                                     ) {
+                                        if (isTodayOverride) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = BusYellow.copy(alpha = 0.28f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .testTag("week_cell_today_badge_${dayNum}_$pIdx")
+                                            ) {
+                                                Text(
+                                                    text = "1d",
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (isDark) BusYellow else NavyHero,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
                                         if (hasNotes) {
                                             Box(
                                                 modifier = Modifier
@@ -544,7 +580,98 @@ fun WeekScreen(
             }
         }
 
+        if (todayTemporaryEditCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BusYellow.copy(alpha = if (isDark) 0.14f else 0.18f),
+                border = BorderStroke(1.dp, BusYellow.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("week_today_override_notice")
+            ) {
+                Text(
+                    text = "$todayTemporaryEditCount temporary edit(s) shown on today's row (1d badge) — automatically resets to your permanent timetable tomorrow.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // Reset button below Weekly Timetable with Yes/No confirmation popup
+        OutlinedButton(
+            onClick = { showResetConfirmDialog = true },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("week_reset_default_timetable_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.RestartAlt,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Reset to default timetable",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.RestartAlt,
+                    contentDescription = null,
+                    tint = if (isDark) BusYellow else NavyHero
+                )
+            },
+            title = {
+                Text(
+                    text = "Reset weekly timetable?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Bring back your saved default teacher timetable and clear any temporary edits? Your class notes, bell timings, and holidays will stay untouched.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetWeeklyTimetable()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BusYellow,
+                        contentColor = BusYellowDarkInk
+                    ),
+                    modifier = Modifier.testTag("week_reset_confirm_yes_button")
+                ) {
+                    Text("Yes", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetConfirmDialog = false },
+                    modifier = Modifier.testTag("week_reset_confirm_no_button")
+                ) {
+                    Text("No")
+                }
+            },
+            modifier = Modifier.testTag("week_reset_confirm_dialog")
+        )
     }
 
     if (showPasteDialog) {
