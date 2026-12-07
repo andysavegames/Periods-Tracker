@@ -1,11 +1,11 @@
 {
   "channel": "debug",
-  "versionCode": 6,
-  "versionName": "1.0.6",
-  "tagName": "v1.0.6",
-  "apkFileName": "PeriodTimer-Debug-v1.0.6.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.6/PeriodTimer-Debug-v1.0.6.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.6",
-  "releaseNotes": "build: improve Firebase/AI configuration and R8 rules",
-  "publishedAt": "2026-12-06"
+  "versionCode": 7,
+  "versionName": "1.0.7",
+  "tagName": "v1.0.7",
+  "apkFileName": "PeriodTimer-Debug-v1.0.7.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v1.0.7/PeriodTimer-Debug-v1.0.7.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v1.0.7",
+  "releaseNotes": "refactor: optimize system surface updates and state tracking",
+  "publishedAt": "2026-12-07"
 }
