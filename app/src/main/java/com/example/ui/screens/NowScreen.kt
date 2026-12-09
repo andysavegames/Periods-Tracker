@@ -523,6 +523,9 @@ private fun HeroLiveCard(
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 phase.note?.let { note ->
+                                    val matchingTopic = phase.lastTopic?.takeIf {
+                                        it.t.trim().equals(note.trim(), ignoreCase = true)
+                                    }
                                     Row(verticalAlignment = Alignment.Top) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Outlined.StickyNote2,
@@ -534,28 +537,35 @@ private fun HeroLiveCard(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Note: $note",
+                                            text = if (matchingTopic != null) {
+                                                "Note: $note (${matchingTopic.d})"
+                                            } else {
+                                                "Note: $note"
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = Color.White
                                         )
                                     }
                                 }
                                 phase.lastTopic?.let { topic ->
-                                    Row(verticalAlignment = Alignment.Top) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                            contentDescription = "Last topic covered",
-                                            tint = accentColor,
-                                            modifier = Modifier
-                                                .padding(top = 2.dp)
-                                                .size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Last topic: ${topic.t} (${topic.d})",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = Color.White.copy(alpha = 0.92f)
-                                        )
+                                    val alreadyShownAsNote = phase.note?.trim().equals(topic.t.trim(), ignoreCase = true)
+                                    if (!alreadyShownAsNote) {
+                                        Row(verticalAlignment = Alignment.Top) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                                contentDescription = "Last topic covered",
+                                                tint = accentColor,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Last topic: ${topic.t} (${topic.d})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White.copy(alpha = 0.92f)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -942,7 +952,7 @@ private fun NextClassWayfindingRow(
                             color = MaterialTheme.colorScheme.secondary
                         )
                     }
-                    if (!lastTopic.isNullOrBlank()) {
+                    if (!lastTopic.isNullOrBlank() && !note?.trim().equals(lastTopic.trim(), ignoreCase = true)) {
                         Text(
                             text = "Last topic: $lastTopic",
                             style = MaterialTheme.typography.bodySmall,

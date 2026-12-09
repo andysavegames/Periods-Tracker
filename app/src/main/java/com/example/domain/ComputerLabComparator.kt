@@ -211,6 +211,28 @@ object ComputerLabComparator {
         }
     }
 
+    /**
+     * Finds the next free Computer Lab slot later today (for Class 3–5), or null if none remain
+     * or if Computer Lab comparison is disabled / not uploaded.
+     */
+    fun findNextFreeLabToday(
+        appData: AppData,
+        now: java.time.LocalDateTime
+    ): NextFreeLabSlot? {
+        if (!appData.labFreeEnabled || !hasUploadedTimetable(appData.labTeacherTt)) return null
+        val today = now.toLocalDate()
+        if (ScheduleEngine.isNoSchool(appData, today).first) return null
+        val wkKey = ScheduleEngine.weekdayKey(today) ?: return null
+        val nowMinutes = now.hour * 60 + now.minute
+        return findNextFreeLabSlotToday(
+            appData = appData,
+            today = today,
+            afterStartMinutes = nowMinutes,
+            wkKey = wkKey,
+            rule = LabFreeRule.fromId(appData.labFreeRule)
+        )
+    }
+
     private fun findNextFreeLabSlotToday(
         appData: AppData,
         today: java.time.LocalDate,

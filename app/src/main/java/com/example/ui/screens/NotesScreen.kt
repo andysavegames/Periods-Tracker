@@ -1303,7 +1303,7 @@ private fun TodayPeriodRemindersCard(reminders: List<TodayPeriodNoteItem>) {
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Today's period reminders",
+                    text = "Today's period notes & topics",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer

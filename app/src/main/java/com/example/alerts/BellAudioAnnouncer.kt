@@ -45,6 +45,8 @@ object BellAudioAnnouncer {
         Regex("\\bPeriod\\s+I\\b", RegexOption.IGNORE_CASE) to "Period 1"
     )
 
+    private val SHORT_PERIOD_CODE_REGEX = Regex("\\bP([1-9]|1[0-2])\\b")
+
     /**
      * Converts a notification title + body into a clear, natural spoken classroom announcement.
      * Pure Kotlin so JVM tests can verify exact spoken scripts.
@@ -54,6 +56,7 @@ object BellAudioAnnouncer {
         ROMAN_REPLACEMENTS.forEach { (regex, replacement) ->
             cleanTitle = cleanTitle.replace(regex, replacement)
         }
+        cleanTitle = cleanTitle.replace(SHORT_PERIOD_CODE_REGEX, "Period $1")
         cleanTitle = cleanTitle
             .replace("min left", "minutes left", ignoreCase = true)
             .replace(":", ".")
@@ -74,6 +77,7 @@ object BellAudioAnnouncer {
             ROMAN_REPLACEMENTS.forEach { (regex, replacement) ->
                 nextPart = nextPart.replace(regex, replacement)
             }
+            nextPart = nextPart.replace(SHORT_PERIOD_CODE_REGEX, "Period $1")
             nextPart = nextPart.replace(Regex("\\s+"), " ").trim().trimEnd(',', '.')
             return "$cleanTitle. $nextPart."
         }

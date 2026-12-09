@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
@@ -15,8 +14,11 @@ import com.example.MainActivity
 import com.example.R
 import com.example.alerts.DeepLinkActions
 import com.example.data.TimetableRepository
+import com.example.domain.ComputerLabComparator
+import com.example.domain.ComputerLabLiveStatus
 import com.example.domain.HeroStyle
 import com.example.domain.LiveSchedulePhase
+import com.example.domain.LiveScheduleState
 import com.example.domain.ScheduleEngine
 import com.example.model.AppData
 import kotlinx.coroutines.CoroutineScope
@@ -26,8 +28,8 @@ import java.time.LocalDateTime
 
 object PeriodWidgetUpdater {
 
-    private val COLOR_BUS_YELLOW = Color.parseColor("#F5C518")
-    private val COLOR_MINT = Color.parseColor("#5EEAD4")
+    private const val COLOR_BUS_YELLOW = 0xFFF5C518.toInt()
+    private const val COLOR_MINT = 0xFF5EEAD4.toInt()
 
     fun hasAnyWidgets(context: Context): Boolean {
         val manager = AppWidgetManager.getInstance(context)
@@ -199,7 +201,20 @@ object PeriodWidgetUpdater {
             }
         }
 
-        // Tap actions: main card -> Now, quick pills -> Desk View, Note/Topic, Today's Day Schedule
+        // Free Lab status & current class Note / carried-forward Topic line
+        val labAndNote = buildMediumLabAndNoteLine(data, live)
+        if (labAndNote != null) {
+            views.setTextViewText(R.id.widget_lab_note_line, labAndNote.text)
+            views.setTextColor(
+                R.id.widget_lab_note_line,
+                if (labAndNote.isLabFreeHighlight) COLOR_MINT else COLOR_BUS_YELLOW
+            )
+            views.setViewVisibility(R.id.widget_lab_note_line, View.VISIBLE)
+        } else {
+            views.setViewVisibility(R.id.widget_lab_note_line, View.GONE)
+        }
+
+        // Tap actions: main card -> Now, quick pills -> Desk View, + Topic (direct modal), Today's Day Schedule
         views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent(context, 7201, DeepLinkActions.ACTION_OPEN_NOW))
         val deskIntent = Intent(context, DeskModeActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -210,15 +225,80 @@ object PeriodWidgetUpdater {
             deskIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val addTopicIntent = Intent(context, DeskModeActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(DeepLinkActions.EXTRA_OPEN_ADD_TOPIC, true)
+        }
+        val addTopicPending = PendingIntent.getActivity(
+            context,
+            7203,
+            addTopicIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         views.setOnClickPendingIntent(R.id.widget_action_desk, deskPending)
-        views.setOnClickPendingIntent(R.id.widget_action_note, openAppPendingIntent(context, 7203, DeepLinkActions.ACTION_OPEN_NOTE_CURRENT))
+        views.setOnClickPendingIntent(R.id.widget_action_note, addTopicPending)
         views.setOnClickPendingIntent(R.id.widget_action_day, openAppPendingIntent(context, 7204, DeepLinkActions.ACTION_OPEN_DAY_TODAY))
 
         return views
     }
 
+    internal data class MediumLabNoteLine(
+        val text: String,
+        val isLabFreeHighlight: Boolean
+    )
+
+    internal fun buildMediumLabAndNoteLine(
+        data: AppData,
+        live: LiveScheduleState
+    ): MediumLabNoteLine? {
+        val labStatus = ComputerLabComparator.evaluateLiveStatus(data, live)
+        val nextFreeLab = if (labStatus == null &&
+            (live.phase is LiveSchedulePhase.BeforeSchool ||
+                live.phase is LiveSchedulePhase.InSlot ||
+                live.phase is LiveSchedulePhase.BetweenSlots)
+        ) {
+            ComputerLabComparator.findNextFreeLabToday(data, live.now)
+        } else {
+            null
+        }
+
+        val labPart = when (labStatus) {
+            is ComputerLabLiveStatus.FreeNow -> "Lab FREE"
+            is ComputerLabLiveStatus.BusyNow -> {
+                val next = labStatus.nextFreeToday
+                if (next != null) "Lab BUSY (Free ${ScheduleEngine.periodCodeBadge(next.periodIndex)})" else "Lab BUSY"
+            }
+            null -> nextFreeLab?.let { "Free Lab: ${ScheduleEngine.periodCodeBadge(it.periodIndex)} (${it.startTimeFormatted})" }
+        }
+
+        val notePart = when (val phase = live.phase) {
+            is LiveSchedulePhase.InSlot -> {
+                phase.note?.trim()?.takeIf { it.isNotEmpty() }?.let { "Note: $it" }
+            }
+            is LiveSchedulePhase.BeforeSchool,
+            is LiveSchedulePhase.BetweenSlots -> {
+                live.upNext?.note?.trim()?.takeIf { it.isNotEmpty() }?.let { "Next note: $it" }
+            }
+            else -> null
+        }
+
+        val parts = listOfNotNull(labPart, notePart)
+        if (parts.isEmpty()) return null
+        val highlightMint = labStatus is ComputerLabLiveStatus.FreeNow ||
+            (labStatus == null && nextFreeLab != null)
+        return MediumLabNoteLine(
+            text = parts.joinToString("  •  "),
+            isLabFreeHighlight = highlightMint
+        )
+    }
+
     private fun bindChronometer(views: RemoteViews, targetEpochMillis: Long) {
-        val remainingMs = (targetEpochMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val remainingMs = targetEpochMillis - System.currentTimeMillis()
+        // Prevent RemoteViews Chronometer from ever starting at or past 00:00 and ticking into -0:01, -0:02
+        if (remainingMs <= 0L) {
+            bindStaticStatus(views, "00:00")
+            return
+        }
         val base = SystemClock.elapsedRealtime() + remainingMs
         views.setViewVisibility(R.id.widget_chronometer, View.VISIBLE)
         views.setViewVisibility(R.id.widget_static_status, View.GONE)
@@ -253,7 +333,7 @@ object PeriodWidgetUpdater {
         return if (upNext.isNonClassSlot && upNext.nextClassAfterSlot != null) {
             val nc = upNext.nextClassAfterSlot
             val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
-            "$base  |  Class:  Per ${nc.periodShortLabel}  •  ${nc.parsed.subject}$cls"
+            "$base  |  Class:  ${ScheduleEngine.periodCodeBadge(nc.slot)}  •  ${nc.parsed.subject}$cls"
         } else {
             base
         }

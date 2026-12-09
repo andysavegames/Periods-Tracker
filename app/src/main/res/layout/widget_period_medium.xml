@@ -84,6 +84,19 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <!-- Free Lab & Class Note/Topic compact status line (shown when available) -->
+    <TextView
+        android:id="@+id/widget_lab_note_line"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="#FF5EEAD4"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- Up next line -->
     <TextView
         android:id="@+id/widget_next_line"
@@ -126,7 +139,7 @@
             android:gravity="center"
             android:paddingTop="5dp"
             android:paddingBottom="5dp"
-            android:text="Note / Topic"
+            android:text="+ Topic"
             android:textColor="#FFFFFFFF"
             android:textSize="11sp"
             android:textStyle="bold" />

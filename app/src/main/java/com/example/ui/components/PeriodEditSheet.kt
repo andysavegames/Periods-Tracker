@@ -82,9 +82,10 @@ fun PeriodEditSheet(
     val initialText = remember(appData, target) {
         ScheduleEngine.effectivePeriodText(appData, target.date, target.periodIndex)
     }
-    val initialNote = remember(appData, target) {
-        ScheduleEngine.periodNote(appData, target.date, target.periodIndex).orEmpty()
+    val effectiveNoteInfo = remember(appData, target) {
+        ScheduleEngine.effectivePeriodNoteInfo(appData, target.date, target.periodIndex)
     }
+    val initialNote = effectiveNoteInfo?.text.orEmpty()
     val isEdited = ScheduleEngine.isPeriodEdited(appData, target.date, target.periodIndex)
 
     val hasRestorableDraft = remember(target) {
@@ -120,6 +121,16 @@ fun PeriodEditSheet(
 
     val hasUnsavedDraftChanges = noteText != initialNote || topicInput.isNotBlank()
     val isDraftDirty = noteText != lastPersistedNote || topicInput != lastPersistedTopic
+
+    // If the note field still holds the untouched carried-forward topic from the last class,
+    // persist empty pn so future topics continue carrying forward automatically.
+    fun resolvedManualNoteToPersist(): String {
+        return if (effectiveNoteInfo?.isFromTopicCarryForward == true && noteText == initialNote) {
+            ""
+        } else {
+            noteText
+        }
+    }
 
     fun flushDraftNow() {
         if (suppressDisposeFlush) return
@@ -246,7 +257,7 @@ fun PeriodEditSheet(
                     onClick = {
                         suppressDisposeFlush = true
                         onClearDraft()
-                        onSave(periodText, permanent, noteText, topicInput)
+                        onSave(periodText, permanent, resolvedManualNoteToPersist(), topicInput)
                         topicInput = ""
                         lastPersistedNote = noteText
                         lastPersistedTopic = ""
@@ -272,7 +283,7 @@ fun PeriodEditSheet(
                         onClearDraft()
                         subjectInput = ""
                         classInput = ""
-                        onMarkFree(permanent, noteText)
+                        onMarkFree(permanent, resolvedManualNoteToPersist())
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -350,32 +361,38 @@ fun PeriodEditSheet(
 
             HorizontalDivider()
 
-            // One-day note field
+            // One-day note field (auto-populated from latest Topic covered today when no manual note exists)
+            val noteFieldLabel = if (effectiveNoteInfo?.isFromTopicCarryForward == true && noteText == initialNote) {
+                val datePart = effectiveNoteInfo.sourceDateStamp?.let { " ($it)" }.orEmpty()
+                "Note for this day • from last topic$datePart"
+            } else {
+                "Note for this day (optional)"
+            }
             OutlinedTextField(
                 value = noteText,
                 onValueChange = {
                     suppressDisposeFlush = false
                     noteText = it
                 },
-                label = { Text("Note for this day (optional)") },
+                label = { Text(noteFieldLabel) },
                 placeholder = { Text("e.g., Bring lab keys") },
-                maxLines = 2,
+                maxLines = 3,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("edit_period_note_input")
             )
 
-            // Topic covered field
+            // Topic covered field (auto-carries forward into Note for this day for the next class)
             OutlinedTextField(
                 value = topicInput,
                 onValueChange = {
                     suppressDisposeFlush = false
                     topicInput = it
                 },
-                label = { Text("Topic covered today") },
+                label = { Text("Topic covered today (next class note)") },
                 placeholder = {
                     Text(
-                        if (activeClassKey.isNotEmpty()) "Logged for $activeClassKey when you tap Done"
+                        if (activeClassKey.isNotEmpty()) "Auto-shows in Note for next $activeClassKey class"
                         else "Enter a class name above to log topics"
                     )
                 },
@@ -441,11 +458,12 @@ fun PeriodEditSheet(
                     suppressDisposeFlush = true
                     onClearDraft()
                     val trimmedNew = periodText.trim()
+                    val manualNote = resolvedManualNoteToPersist()
                     if (trimmedNew != initialText.trim()) {
-                        onSave(periodText, permanent, noteText, topicInput)
+                        onSave(periodText, permanent, manualNote, topicInput)
                         onDismiss()
                     } else {
-                        onDone(periodText, noteText, topicInput)
+                        onDone(periodText, manualNote, topicInput)
                     }
                 },
                 shape = RoundedCornerShape(14.dp),

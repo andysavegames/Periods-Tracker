@@ -5,6 +5,7 @@ object DeepLinkActions {
     const val ACTION_OPEN_NOW = "open_now"
     const val ACTION_OPEN_DAY_TODAY = "open_day_today"
     const val ACTION_OPEN_NOTE_CURRENT = "open_note_current"
+    const val EXTRA_OPEN_ADD_TOPIC = "com.example.periodtimer.EXTRA_OPEN_ADD_TOPIC"
     const val ACTION_EXPAND_UPDATE_DOWNLOAD = "expand_update_download"
     const val ACTION_CANCEL_UPDATE_DOWNLOAD = "cancel_update_download"
     const val ACTION_INSTALL_UPDATE_APK = "install_update_apk"

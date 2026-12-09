@@ -178,15 +178,17 @@ object NotificationHelper {
 
         val upNext = live.upNext
         val upNextCompactLine: String? = upNext?.let { next ->
+            val nextBadge = ScheduleEngine.periodCodeBadge(next.slot)
             if (!next.isNonClassSlot && next.parsedPeriod != null) {
                 val cls = next.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
-                "NEXT:  Per ${next.periodShortLabel}  •  ${next.parsedPeriod.subject}$cls  (${next.startTimeFormatted})"
+                "NEXT:  $nextBadge  •  ${next.parsedPeriod.subject}$cls  (${next.startTimeFormatted})"
             } else {
-                val breakText = if (next.parsedPeriod?.isFree == true) "Free (Per ${next.periodShortLabel})" else next.slotDisplayName
+                val breakText = if (next.parsedPeriod?.isFree == true) "Free ($nextBadge)" else next.slotDisplayName
                 val nc = next.nextClassAfterSlot
                 if (nc != null) {
                     val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
-                    "NEXT:  $breakText (${next.startTimeFormatted})  •  Per ${nc.periodShortLabel}  •  ${nc.parsed.subject}$cls  (${nc.startTimeFormatted})"
+                    val ncBadge = ScheduleEngine.periodCodeBadge(nc.slot)
+                    "NEXT:  $breakText (${next.startTimeFormatted})  •  $ncBadge  •  ${nc.parsed.subject}$cls  (${nc.startTimeFormatted})"
                 } else {
                     "NEXT:  $breakText at ${next.startTimeFormatted}"
                 }
@@ -209,12 +211,12 @@ object NotificationHelper {
             is LiveSchedulePhase.InSlot -> {
                 chronometerTargetMs = phase.targetMillis
                 val range = "${ScheduleEngine.formatMinutesClock(phase.slot.s, data.h24)} – ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
-                val perBadge = ScheduleEngine.slotShortBadge(phase.slot)
+                val periodCode = ScheduleEngine.periodCodeBadge(phase.slot)
                 title = if (phase.isActiveClass) {
                     val cls = phase.parsedPeriod?.className?.let { "  →  Class $it" }.orEmpty()
-                    "NOW:  Per $perBadge  •  ${phase.parsedPeriod?.subject ?: phase.slotDisplayName}$cls$mutedTag"
+                    "NOW:  $periodCode  •  ${phase.parsedPeriod?.subject ?: phase.slotDisplayName}$cls$mutedTag"
                 } else if (phase.parsedPeriod?.isFree == true) {
-                    "NOW:  Free period (Per $perBadge)$mutedTag"
+                    "NOW:  Free period ($periodCode)$mutedTag"
                 } else {
                     "NOW:  ${phase.slotDisplayName}$mutedTag"
                 }
@@ -222,10 +224,15 @@ object NotificationHelper {
                 subtitle = upNextCompactLine ?: "Last slot of the day  •  Ends ${ScheduleEngine.formatMinutesClock(phase.slot.e, data.h24)}"
 
                 // Header (BigContentTitle) already displays the active period & class once;
-                // show only the period time window, optional reminder/topic, and Up Next below.
+                // show only the period time window, optional reminder/topic (deduplicated), and Up Next below.
                 inboxLines.add("Time:  $range")
                 phase.note?.let { inboxLines.add("Note:  $it") }
-                phase.lastTopic?.let { inboxLines.add("Last topic:  ${it.t} (${it.d})") }
+                phase.lastTopic?.let { topic ->
+                    val alreadyShownAsNote = phase.note?.trim().equals(topic.t.trim(), ignoreCase = true)
+                    if (!alreadyShownAsNote) {
+                        inboxLines.add("Last topic:  ${topic.t} (${topic.d})")
+                    }
+                }
             }
             is LiveSchedulePhase.BetweenSlots -> {
                 chronometerTargetMs = phase.targetMillis
@@ -242,15 +249,17 @@ object NotificationHelper {
 
         // Add structured Up Next & Next Class lines for expanded lock-screen view
         upNext?.let { next ->
+            val nextBadge = ScheduleEngine.periodCodeBadge(next.slot)
             if (!next.isNonClassSlot && next.parsedPeriod != null) {
                 val cls = next.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
-                inboxLines.add("Up Next:  ${next.slotDisplayName}  •  ${next.parsedPeriod.subject}$cls  at ${next.startTimeFormatted}")
+                inboxLines.add("Up Next:  $nextBadge  •  ${next.parsedPeriod.subject}$cls  at ${next.startTimeFormatted}")
             } else {
-                val breakName = if (next.parsedPeriod?.isFree == true) "${next.slotDisplayName} (Free)" else next.slotDisplayName
+                val breakName = if (next.parsedPeriod?.isFree == true) "$nextBadge (Free)" else next.slotDisplayName
                 inboxLines.add("Up Next:  $breakName at ${next.startTimeFormatted}")
                 next.nextClassAfterSlot?.let { nc ->
                     val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
-                    inboxLines.add("Next Class:  ${nc.slotDisplayName}  •  ${nc.parsed.subject}$cls  at ${nc.startTimeFormatted}")
+                    val ncBadge = ScheduleEngine.periodCodeBadge(nc.slot)
+                    inboxLines.add("Next Class:  $ncBadge  •  ${nc.parsed.subject}$cls  at ${nc.startTimeFormatted}")
                 }
             }
         }
@@ -264,6 +273,16 @@ object NotificationHelper {
             summaryText = activeSchedule,
             isMutedToday = live.isMutedToday
         )
+    }
+
+    /**
+     * Computes a safe Android notification timeout (ms) matching the remaining countdown window
+     * so the system automatically clears the expiring chronometer at 00:00 instead of ever
+     * counting into negative values (-0:00, -0:01, -0:02) if a broadcast is momentarily delayed.
+     */
+    fun computeChronometerTimeoutMillis(targetMs: Long?, nowMs: Long): Long? {
+        if (targetMs == null || targetMs <= nowMs) return null
+        return (targetMs - nowMs).coerceAtLeast(1_000L)
     }
 
     /**
@@ -364,13 +383,16 @@ object NotificationHelper {
             .addAction(0, "Note / Topic", notePending)
             .addAction(0, muteLabel, mutePending)
 
+        val nowMs = System.currentTimeMillis()
         val targetMs = content.chronometerTargetMs
-        if (targetMs != null && targetMs > System.currentTimeMillis()) {
+        val timeoutMs = computeChronometerTimeoutMillis(targetMs, nowMs)
+        if (targetMs != null && timeoutMs != null) {
             builder
                 .setWhen(targetMs)
                 .setShowWhen(true)
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)
+                .setTimeoutAfter(timeoutMs)
         } else {
             builder
                 .setShowWhen(false)

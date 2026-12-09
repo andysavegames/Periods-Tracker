@@ -296,10 +296,53 @@ object ScheduleEngine {
         return isPeriodEdited(data, today, periodIndex)
     }
 
+    data class ResolvedPeriodNote(
+        val text: String,
+        val isFromTopicCarryForward: Boolean,
+        val sourceDateStamp: String? = null
+    )
+
     fun periodNoteKey(date: LocalDate, periodIndex: Int): String = "${isoDate(date)}-$periodIndex"
 
-    fun periodNote(data: AppData, date: LocalDate, periodIndex: Int): String? =
+    /**
+     * Returns only an explicit one-day manual note stored in [AppData.pn] for [date] and [periodIndex].
+     */
+    fun manualPeriodNote(data: AppData, date: LocalDate, periodIndex: Int): String? =
         data.pn[periodNoteKey(date, periodIndex)]?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Resolves the effective "Note for this day" for a period:
+     * 1. Explicit manual one-day note in [AppData.pn] takes priority when present.
+     * 2. Otherwise automatically carries forward the latest saved "Topic covered today" entry
+     *    for that class from [AppData.tp] so the teacher immediately sees what to teach next class.
+     */
+    fun effectivePeriodNoteInfo(
+        data: AppData,
+        date: LocalDate,
+        periodIndex: Int
+    ): ResolvedPeriodNote? {
+        val manual = manualPeriodNote(data, date, periodIndex)
+        if (manual != null) {
+            return ResolvedPeriodNote(
+                text = manual,
+                isFromTopicCarryForward = false,
+                sourceDateStamp = null
+            )
+        }
+        val raw = effectivePeriodText(data, date, periodIndex)
+        if (raw.isBlank()) return null
+        val topic = latestTopic(data, raw) ?: return null
+        val cleanTopic = topic.t.trim()
+        if (cleanTopic.isEmpty()) return null
+        return ResolvedPeriodNote(
+            text = cleanTopic,
+            isFromTopicCarryForward = true,
+            sourceDateStamp = topic.d
+        )
+    }
+
+    fun periodNote(data: AppData, date: LocalDate, periodIndex: Int): String? =
+        effectivePeriodNoteInfo(data, date, periodIndex)?.text
 
     fun topicsForClass(data: AppData, rawText: String): List<TopicEntry> {
         val key = classKey(rawText)
@@ -326,6 +369,27 @@ object ScheduleEngine {
         SlotType.ASSEMBLY -> "ASM"
         SlotType.READING -> "READ"
         else -> slot.n.take(4).uppercase(Locale.ROOT)
+    }
+
+    private val ROMAN_TO_NUMBER = mapOf(
+        "I" to 1, "II" to 2, "III" to 3, "IV" to 4,
+        "V" to 5, "VI" to 6, "VII" to 7, "VIII" to 8,
+        "IX" to 9, "X" to 10, "XI" to 11, "XII" to 12
+    )
+
+    /**
+     * Compact, unmistakable notification/widget period badge ("P1", "P2", ..., "P8")
+     * that fits cleanly beside Android's live countdown timer without truncating into "Per/Peri".
+     */
+    fun periodCodeBadge(periodIndex: Int): String = "P${periodIndex + 1}"
+
+    fun periodCodeBadge(slot: BellSlot): String {
+        if (slot.t != SlotType.PERIOD) return slotDisplayName(slot)
+        slot.k?.let { return periodCodeBadge(it) }
+        val suffix = slot.n.removePrefix("Period").removePrefix("period").trim()
+        suffix.toIntOrNull()?.let { return "P$it" }
+        ROMAN_TO_NUMBER[suffix.uppercase(Locale.ROOT)]?.let { return "P$it" }
+        return if (suffix.isNotEmpty()) "P$suffix" else "P"
     }
 
     fun formatMinutesClock(minutes: Int, use24h: Boolean): String {
@@ -732,16 +796,24 @@ object ScheduleEngine {
                     if (slot.t == SlotType.PERIOD && slot.k != null) {
                         val raw = effectivePeriodText(data, date, slot.k)
                         val parsed = parsePeriodText(raw)
+                        val badge = periodCodeBadge(slot)
                         if (parsed.isFree) {
-                            title = "${slotDisplayName(slot)}: Free period"
+                            title = "$badge: Free period"
                             bodyParts.add(timeRange)
+                            manualPeriodNote(data, date, slot.k)?.let { bodyParts.add("Note: $it") }
                         } else {
-                            title = "${slotDisplayName(slot)}: ${parsed.raw}"
+                            title = "$badge: ${parsed.raw}"
                             val classPart = parsed.className?.let { ", class $it" }.orEmpty()
                             bodyParts.add("$timeRange$classPart")
-                            latestTopic(data, raw)?.let { bodyParts.add("Last topic: ${it.t}") }
+                            val lastTopic = latestTopic(data, raw)
+                            val resolvedNote = effectivePeriodNoteInfo(data, date, slot.k)
+                            if (resolvedNote != null && resolvedNote.isFromTopicCarryForward) {
+                                bodyParts.add("Note: ${resolvedNote.text}")
+                            } else {
+                                lastTopic?.let { bodyParts.add("Last topic: ${it.t}") }
+                                resolvedNote?.let { bodyParts.add("Note: ${it.text}") }
+                            }
                         }
-                        periodNote(data, date, slot.k)?.let { bodyParts.add("Note: $it") }
                     } else {
                         title = slotDisplayName(slot)
                         bodyParts.add(timeRange)
@@ -770,14 +842,18 @@ object ScheduleEngine {
                             upNext == null -> "School over after this period"
                             upNext.parsedPeriod != null && !upNext.parsedPeriod.isFree -> {
                                 val cls = upNext.parsedPeriod.className?.let { "  →  Class $it" }.orEmpty()
-                                "GO TO: ${upNext.slotDisplayName}  •  ${upNext.parsedPeriod.subject}$cls  (${upNext.startTimeFormatted})"
+                                "GO TO: ${periodCodeBadge(upNext.slot)}  •  ${upNext.parsedPeriod.subject}$cls  (${upNext.startTimeFormatted})"
                             }
                             upNext.nextClassAfterSlot != null -> {
                                 val nc = upNext.nextClassAfterSlot
                                 val cls = nc.parsed.className?.let { "  →  Class $it" }.orEmpty()
-                                "Next: ${upNext.slotDisplayName} (${upNext.startTimeFormatted})  |  Next class: ${nc.slotDisplayName}  •  ${nc.parsed.subject}$cls  (${nc.startTimeFormatted})"
+                                val nextBadge = if (upNext.parsedPeriod?.isFree == true) "${periodCodeBadge(upNext.slot)} (Free)" else upNext.slotDisplayName
+                                "Next: $nextBadge (${upNext.startTimeFormatted})  |  Next class: ${periodCodeBadge(nc.slot)}  •  ${nc.parsed.subject}$cls  (${nc.startTimeFormatted})"
                             }
-                            else -> "Next: ${upNext.slotDisplayName} at ${upNext.startTimeFormatted}"
+                            else -> {
+                                val nextBadge = if (upNext.parsedPeriod?.isFree == true) "${periodCodeBadge(upNext.slot)} (Free)" else upNext.slotDisplayName
+                                "Next: $nextBadge at ${upNext.startTimeFormatted}"
+                            }
                         }
                         events.add(
                             ScheduledAlertEvent(
@@ -785,7 +861,7 @@ object ScheduleEngine {
                                 triggerAtMillis = warnMs,
                                 kind = AlertKind.PRE_END_WARNING,
                                 dateIso = iso,
-                                title = "${data.lead} min left in ${slotDisplayName(slot)}",
+                                title = "${data.lead} min left in ${periodCodeBadge(slot)}",
                                 body = nextSummary,
                                 periodIndex = slot.k
                             )

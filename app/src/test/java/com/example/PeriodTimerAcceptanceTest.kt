@@ -394,9 +394,9 @@ class PeriodTimerAcceptanceTest {
             days = 1,
             now = LocalDateTime.of(2026, 11, 30, 8, 20)
         )
-        val p2Warning = alerts.firstOrNull { it.title.contains("Period II") && it.title.contains("5 min left") }
+        val p2Warning = alerts.firstOrNull { it.title.contains("P2") && it.title.contains("5 min left") }
         assertNotNull(p2Warning)
-        assertTrue(p2Warning!!.body.contains("GO TO: Period III"))
+        assertTrue(p2Warning!!.body.contains("GO TO: P3"))
         assertTrue(p2Warning.body.contains("Class 2B"))
     }
 
@@ -605,15 +605,16 @@ class PeriodTimerAcceptanceTest {
 
         val content = NotificationHelper.buildOngoingNotificationContent(withNoteAndTopic, monday0840)
 
-        // Header shows active class ONCE
-        assertEquals("NOW:  Per II  •  COMPUTER  →  Class 5A", content.title)
+        // Header shows active class ONCE with compact P2 badge (never "Per II" / "Peri")
+        assertEquals("NOW:  P2  •  COMPUTER  →  Class 5A", content.title)
+        assertTrue(content.subtitle.startsWith("NEXT:  P3"))
         // Expanded lines do NOT repeat the active current class/subject
         assertTrue(content.inboxLines.none { it.contains("COMPUTER") || it.contains("Class 5A") })
-        // Expanded lines include Time window, Note, Last topic, and Up Next
+        // Expanded lines include Time window, Note, Last topic, and Up Next with P3 badge
         assertEquals("Time:  8:30 AM – 9:10 AM", content.inboxLines[0])
         assertTrue(content.inboxLines.contains("Note:  Bring lab keys"))
         assertTrue(content.inboxLines.contains("Last topic:  Scratch loops (29/11)"))
-        assertTrue(content.inboxLines.any { it.startsWith("Up Next:") && it.contains("ART") && it.contains("Class 2B") })
+        assertTrue(content.inboxLines.any { it.startsWith("Up Next:  P3") && it.contains("ART") && it.contains("Class 2B") })
     }
 
     @Test
@@ -1308,12 +1309,16 @@ class PeriodTimerAcceptanceTest {
         )
         assertEquals("Period 4. COMPUTER 5A.", startScript)
         val warnScript = BellAudioAnnouncer.buildSpokenScript(
-            title = "5 min left in Period III",
-            body = "GO TO: Period IV  •  COMPUTER  →  Class 5A  (11:55 AM)"
+            title = "5 min left in P3",
+            body = "GO TO: P4  •  COMPUTER  →  Class 5A  (11:55 AM)"
         )
         assertTrue(warnScript.contains("5 minutes left in Period 3"))
         assertTrue(warnScript.contains("Next class"))
         assertTrue(warnScript.contains("Period 4"))
+        assertEquals(
+            "Period 2. COMPUTER 5A.",
+            BellAudioAnnouncer.buildSpokenScript(title = "P2: COMPUTER 5A", body = "")
+        )
 
         // 3. Monthly Calendar View builder
         val decMonth = YearMonth.of(2026, 12)
@@ -2557,6 +2562,118 @@ class PeriodTimerAcceptanceTest {
             zone = zone
         )
         assertNull(noSurfaceWake)
+    }
+
+    @Test
+    fun check55_exactSchoolAlarmClockAndAutoTopicCarryForwardNote() {
+        val zone = java.time.ZoneId.of("UTC")
+        // 1. Exact school-hours AlarmClock priority: during Monday Period II (08:30-09:10) at 08:40
+        //    with lead=5, the 09:05 pre-end warning MUST be chosen as the priority AlarmClock trigger
+        //    ahead of the 09:10 slot-end boundary.
+        val monClass = LocalDateTime.of(2026, 12, 7, 8, 40, 0)
+        val alertData = defaultData.copy(
+            notif = true,
+            lead = 5
+        )
+        val scheduledEvents = ScheduleEngine.computeScheduledAlerts(
+            data = alertData,
+            startDate = monClass.toLocalDate(),
+            days = 2,
+            now = monClass,
+            zone = zone
+        )
+        val priorityAlert = com.example.alerts.AlertScheduler.selectNextPrioritySchoolAlert(
+            data = alertData,
+            events = scheduledEvents,
+            now = monClass,
+            zone = zone
+        )
+        assertNotNull("Expected an imminent priority school alert during class", priorityAlert)
+        assertEquals(com.example.domain.AlertKind.PRE_END_WARNING, priorityAlert!!.kind)
+        val expectedWarnMs = LocalDateTime.of(2026, 12, 7, 9, 5, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(expectedWarnMs, priorityAlert.triggerAtMillis)
+
+        // Overnight (SchoolOver) and Sunday MUST NOT use AlarmClock
+        val monOver = LocalDateTime.of(2026, 12, 7, 13, 40, 0)
+        val monNightTrigger = LocalDateTime.of(2026, 12, 7, 14, 0, 0).atZone(zone).toInstant().toEpochMilli()
+        assertFalse(
+            com.example.alerts.AlertScheduler.shouldUseAlarmClockForTrigger(
+                data = alertData,
+                now = monOver,
+                triggerEpochMillis = monNightTrigger,
+                zone = zone
+            )
+        )
+        val sundayNow = LocalDateTime.of(2026, 12, 13, 9, 0, 0)
+        val sundayTrigger = LocalDateTime.of(2026, 12, 13, 9, 10, 0).atZone(zone).toInstant().toEpochMilli()
+        assertFalse(
+            com.example.alerts.AlertScheduler.shouldUseAlarmClockForTrigger(
+                data = alertData,
+                now = sundayNow,
+                triggerEpochMillis = sundayTrigger,
+                zone = zone
+            )
+        )
+
+        // 2. Notification chronometer safety ceiling prevents -0:00, -0:01, -0:02 negative ticking
+        val nowMs = 1_700_000_000_000L
+        assertEquals(300_000L, NotificationHelper.computeChronometerTimeoutMillis(nowMs + 300_000L, nowMs))
+        assertNull(NotificationHelper.computeChronometerTimeoutMillis(nowMs, nowMs))
+        assertNull(NotificationHelper.computeChronometerTimeoutMillis(nowMs - 5_000L, nowMs))
+        assertNull(NotificationHelper.computeChronometerTimeoutMillis(null, nowMs))
+
+        // 3. Auto carry-forward: saving a Topic covered today for "COMPUTER 5A" automatically populates
+        //    "Note for this day" on the next day you teach COMPUTER 5A (Wednesday Period II, idx 1)
+        val topicEntry = com.example.model.TopicEntry(
+            d = "2026-12-07",
+            t = "Teach Scratch loops and sprite animation"
+        )
+        val dataWithTopic = alertData.copy(
+            tp = mapOf("COMPUTER 5A" to listOf(topicEntry))
+        )
+        val wedDate = java.time.LocalDate.of(2026, 12, 9) // Wednesday Period II (index 1) is COMPUTER 5A
+        assertEquals("COMPUTER 5A", ScheduleEngine.effectivePeriodText(dataWithTopic, wedDate, 1))
+
+        val carriedNoteInfo = ScheduleEngine.effectivePeriodNoteInfo(dataWithTopic, wedDate, 1)
+        assertNotNull("Expected latest topic to auto carry-forward into Note for this day", carriedNoteInfo)
+        assertEquals("Teach Scratch loops and sprite animation", carriedNoteInfo!!.text)
+        assertTrue(carriedNoteInfo.isFromTopicCarryForward)
+        assertEquals("2026-12-07", carriedNoteInfo.sourceDateStamp)
+        assertEquals("Teach Scratch loops and sprite animation", ScheduleEngine.periodNote(dataWithTopic, wedDate, 1))
+
+        // Explicit manual one-day note still takes precedence over carried-forward topic
+        val wedNoteKey = ScheduleEngine.periodNoteKey(wedDate, 1)
+        val dataWithManualOverride = dataWithTopic.copy(
+            pn = mapOf(wedNoteKey to "Collect practical notebooks first")
+        )
+        val manualInfo = ScheduleEngine.effectivePeriodNoteInfo(dataWithManualOverride, wedDate, 1)
+        assertNotNull(manualInfo)
+        assertEquals("Collect practical notebooks first", manualInfo!!.text)
+        assertFalse(manualInfo.isFromTopicCarryForward)
+
+        // Notification inbox lines must NOT duplicate Note: and Last topic: when carried forward
+        val wedDuringClass = LocalDateTime.of(2026, 12, 9, 8, 40, 0)
+        val ongoingContent = NotificationHelper.buildOngoingNotificationContent(dataWithTopic, wedDuringClass)
+        val topicMatches = ongoingContent.inboxLines.count { it.contains("Teach Scratch loops and sprite animation") }
+        assertEquals("Carried-forward topic should appear once without duplication", 1, topicMatches)
+
+        // 4. 4x2 Home-Screen Widget Free Lab & carried-forward Note compact line
+        val dataWithFreeLabAndTopic = dataWithTopic.copy(
+            labFreeEnabled = true,
+            labTeacherName = "Rahul Sir",
+            labTeacherTt = mapOf(
+                "3" to listOf("", "", "MATHS 7A", "", "", "", "", "") // Wed Period II (idx 1) is blank -> Lab FREE
+            )
+        )
+        val wedLive = ScheduleEngine.evaluateLiveState(dataWithFreeLabAndTopic, wedDuringClass, zone)
+        val widgetLine = com.example.widget.PeriodWidgetUpdater.buildMediumLabAndNoteLine(
+            data = dataWithFreeLabAndTopic,
+            live = wedLive
+        )
+        assertNotNull("Expected 4x2 home widget to show Free Lab and carried-forward Note", widgetLine)
+        assertTrue(widgetLine!!.isLabFreeHighlight)
+        assertTrue(widgetLine.text.contains("Lab FREE"))
+        assertTrue(widgetLine.text.contains("Teach Scratch loops and sprite animation"))
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

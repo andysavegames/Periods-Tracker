@@ -574,8 +574,15 @@ private fun DaySlotRow(
                 }
 
                 resolved.note?.let { note ->
+                    val matchingTopic = resolved.lastTopic?.takeIf {
+                        it.t.trim().equals(note.trim(), ignoreCase = true)
+                    }
                     Text(
-                        text = "Note: $note",
+                        text = if (matchingTopic != null) {
+                            "Note: $note (${matchingTopic.d})"
+                        } else {
+                            "Note: $note"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (resolved.isCurrent) BusYellow.copy(alpha = 0.95f) else MaterialTheme.colorScheme.secondary,
                         fontWeight = FontWeight.Medium
@@ -583,11 +590,14 @@ private fun DaySlotRow(
                 }
 
                 resolved.lastTopic?.let { topic ->
-                    Text(
-                        text = "Last topic: ${topic.t} (${topic.d})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryTextColor
-                    )
+                    val alreadyShownAsNote = resolved.note?.trim().equals(topic.t.trim(), ignoreCase = true)
+                    if (!alreadyShownAsNote) {
+                        Text(
+                            text = "Last topic: ${topic.t} (${topic.d})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryTextColor
+                        )
+                    }
                 }
             }
         }
