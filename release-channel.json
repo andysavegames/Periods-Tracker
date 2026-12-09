@@ -1,5 +1,5 @@
 {
   "stableReleaseNumber": 22,
-  "alsoBuildDebug": true,
-  "stableNotes": "Short P1–P8 period badges in notifications & 4x2 widget, exact school-hours AlarmClock scheduling for on-time 5-min warnings, fixed negative (-0/-01/-02) notification & widget countdowns, auto carry-forward of Topic covered today into Note for this day for next class, Widget View & 4x2 Home Widget with Free Lab card, class notes & direct + Topic quick-add, battery optimization, and Computer Lab Excel/CSV upload"
+  "alsoBuildDebug": false,
+  "stableNotes": ""
 }

@@ -1,11 +1,11 @@
 {
   "channel": "stable",
-  "versionCode": 21,
-  "versionName": "2.0.21",
-  "tagName": "v2.0.21",
-  "apkFileName": "PeriodTimer-v2.0.21.apk",
-  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.21/PeriodTimer-v2.0.21.apk",
-  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.21",
-  "releaseNotes": "Battery optimization (live notification auto-appears at school start & auto-hides when school ends + zero background polling), Excel/CSV upload for Computer Lab other-teacher timetable, Indian Class 1\u201312 subject matcher & suggestions, separate Subject & Class fields, 1-day Week view auto-reset, Weekly Reset to default button, sideways/tilted OCR upgrade, Quick Column Shift, Crop & Rotate, and Firebase AI Vision CI fixes",
-  "publishedAt": "2026-12-07"
+  "versionCode": 22,
+  "versionName": "2.0.22",
+  "tagName": "v2.0.22",
+  "apkFileName": "PeriodTimer-v2.0.22.apk",
+  "apkUrl": "https://github.com/andysavegames/Periods-Tracker/releases/download/v2.0.22/PeriodTimer-v2.0.22.apk",
+  "releaseUrl": "https://github.com/andysavegames/Periods-Tracker/releases/tag/v2.0.22",
+  "releaseNotes": "Short P1\u2013P8 period badges in notifications & 4x2 widget, exact school-hours AlarmClock scheduling for on-time 5-min warnings, fixed negative (-0/-01/-02) notification & widget countdowns, auto carry-forward of Topic covered today into Note for this day for next class, Widget View & 4x2 Home Widget with Free Lab card, class notes & direct + Topic quick-add, battery optimization, and Computer Lab Excel/CSV upload",
+  "publishedAt": "2026-12-09"
 }
